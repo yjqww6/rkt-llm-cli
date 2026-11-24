@@ -13,7 +13,7 @@
 
 (define-parameter current-compacting-threshold #f : (Option Positive-Fixnum))
 
-(define (execute-tools [tcs : (Listof ToolCall)]) : (Option (Listof Msg))
+(define (execute-tools [tcs : (Listof ToolCall)]) : (Listof Msg)
   (define (tool-callback [name : String] [arg : String])
     (cond
       [(findf (λ ([t : Tool]) (string=? name (Tool-name t))) (current-tools))
@@ -27,20 +27,16 @@
        (match-define (ToolCall name args id) tc)
        (hasheq 'name name 'arguments args))
      tcs))
-  (let/ec k : (Option (Listof Msg))
-    (define tool-resps : (Listof (U String Image))
-      (for/list ([arg (in-list tool-args)])
-        (match-define (hash* ['name (? string? name)] ['arguments arguments]) arg)
-        (call/color
-         'blue
-         (λ () (printf "Executing ~a: ~a" name arguments)))
-        (define r
-          (tool-callback name arguments))
-        (unless r (k #f))
-        r))
-    (map (λ ([rsp : (U String Image)] [tc : ToolCall])
-           (make-tool rsp (ToolCall-id tc)))
-         tool-resps tcs)))
+  (define tool-resps : (Listof MessageContent)
+    (for/list ([arg (in-list tool-args)])
+      (match-define (hash* ['name (? string? name)] ['arguments arguments]) arg)
+      (call/color
+       'blue
+       (λ () (printf "Executing ~a: ~a" name arguments)))
+      (tool-callback name arguments)))
+  (map (λ ([rsp : MessageContent] [tc : ToolCall])
+         (make-tool rsp (ToolCall-id tc)))
+       tool-resps tcs))
 
 (define (maybe-execute-tools) : (Option (Listof Msg))
   (match (current-history)

@@ -49,7 +49,7 @@
   #:desc "Read the content of an image. Only supports PNG, JPEG, and BMP formats."
   (with-handlers ([exn:fail? (λ (e) (exn->string e))])
     (define input (file->bytes path))
-    (Image input)))
+    (list (Image input))))
 
 (define (file-tools [with-read-image? #t])
   (list* read_file write_file edit_file (if with-read-image? (list read_image) '())))

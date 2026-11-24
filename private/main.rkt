@@ -8,10 +8,11 @@
 (provide (all-defined-out))
 
 (define-type Role (U "system" "user" "assistant" "tool"))
+(define-type MessageContent (U String (Listof (U String Image))))
 (struct ToolCall ([name : String] [arguments : String] [id : String]) #:prefab)
 (struct Image ([data : Bytes]) #:prefab)
 (struct Msg ([role : Role]
-             [content : (U String (Listof (U String Image)))]
+             [content : MessageContent]
              [tool-calls : (Listof ToolCall)]
              [tool-call-id : (Option String)]
              [reasoning-content : (Option String)]) #:prefab)
@@ -33,24 +34,24 @@
             [(string-prefix? r-b r-a) r-b]
             [else (string-append r-a r-b)]))]))
 
-(define (make-user [prompt : (U String (Listof (U String Image)))])
+(define (make-user [prompt : MessageContent])
   (Msg "user" prompt '() #f #f))
 
-(define (make-system [prompt : String])
+(define (make-system [prompt : MessageContent])
   (Msg "system" prompt '() #f #f))
 
-(define (make-assistant [content : String])
+(define (make-assistant [content : MessageContent])
   (Msg "assistant" content '() #f #f))
 
-(define (make-tool [resp : (U String Image)] [id : (Option String)])
-  (Msg "tool" (if (string? resp) resp (list resp)) '() id #f))
+(define (make-tool [resp : MessageContent] [id : (Option String)])
+  (Msg "tool" resp '() id #f))
 
 (define (make-msg [role : Role] [content : String])
   (Msg role content '() #f #f))
 
 (define-type History (Listof Msg))
 
-(struct Tool ([name : String] [desc : JSExpr] [callback : (-> String (Option (U String Image)))])
+(struct Tool ([name : String] [desc : JSExpr] [callback : (-> String MessageContent)])
   #:property prop:custom-write
   (λ (tool port mode)
     (fprintf port "#<Tool:~a>" (Tool-name tool))))
