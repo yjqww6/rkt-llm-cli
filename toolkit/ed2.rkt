@@ -314,15 +314,19 @@
                (struct-copy Msg msg2 [tool-call-id id])))]
         [else msg2]))
     ;; tool calls always come from the drafts once they are created
-    (cond
-      [(hash-ref h 'tcs (λ () #f))
-       =>
-       (λ (tcs)
-         (define new-tcs (map draft->tc (vector->list tcs)))
-         (if (equal? new-tcs (Msg-tool-calls msg3))
-             msg3
-             (struct-copy Msg msg3 [tool-calls new-tcs])))]
-      [else msg3]))
+    (define msg4
+      (cond
+        [(hash-ref h 'tcs (λ () #f))
+         =>
+         (λ (tcs)
+           (define new-tcs (map draft->tc (vector->list tcs)))
+           (if (equal? new-tcs (Msg-tool-calls msg3))
+               msg3
+               (struct-copy Msg msg3 [tool-calls new-tcs])))]
+        [else msg3]))
+    (unless (eq? (car entry) msg4)
+      (propagate-meta! (car entry) msg4))
+    msg4)
 
   (define (sync-history!)
     (obs-update!

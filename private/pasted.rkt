@@ -12,8 +12,7 @@
 (define (clear-pasted)
   (current-pasted '()))
 
-(define pasted-history : (Thread-Cellof (Option (Weak-HashTable Msg (Listof (U String Image))))) (make-thread-cell #f #f))
-(thread-cell-set! pasted-history (ann (make-weak-hasheq) (Weak-HashTable Msg (Listof (U String Image)))))
+(define-msg-meta-table pasted-history : (Listof (U String Image)))
 
 (define (find-new-user [h : History] [base : History]) : (Option Msg)
   (let loop ([h h] [b base])
@@ -23,14 +22,14 @@
       [(_ _) #f])))
 
 (define (remember-pasted [base : History] [h : History] [p : (Listof (U String Image))])
-  (define w (thread-cell-ref pasted-history))
+  (define w pasted-history)
   (when w
     (define u (find-new-user h base))
     (when u
       (hash-set! w u p))))
 
 (define (restore-pasted [base : History] [h : History]) : (Option (Listof (U String Image)))
-  (define w (thread-cell-ref pasted-history))
+  (define w pasted-history)
   (and w
        (let ([u (find-new-user h base)])
          (and u

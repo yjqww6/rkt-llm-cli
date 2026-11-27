@@ -126,7 +126,7 @@
 
 (define-runtime-path COMPACT "COMPACT.txt")
 
-(define compacted-history : (Weak-HashTable Msg History) (make-weak-hasheq))
+(define-msg-meta-table compacted-history : History)
 
 (define (lookup-compacted [history : History (current-history)] #:recur? [recur : Boolean #t])
   (let loop ([h history] [compacted : (Listof History) '()])

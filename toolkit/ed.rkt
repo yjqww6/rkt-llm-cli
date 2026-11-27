@@ -100,10 +100,14 @@
                    expr]
                   [else msg]))]
         [else msg]))
-    (with
-     msg (car entry)
-     (check-text msg content (struct-copy Msg msg [content (get-content content)]))
-     (check-text msg reason (struct-copy Msg msg [reasoning-content (get-content reason)]))))
+    (define new-msg
+      (with
+       msg (car entry)
+       (check-text msg content (struct-copy Msg msg [content (get-content content)]))
+       (check-text msg reason (struct-copy Msg msg [reasoning-content (get-content reason)]))))
+    (unless (eq? new-msg (car entry))
+      (propagate-meta! (car entry) new-msg))
+    new-msg)
 
   (define (refresh-entry!)
     (obs-update!

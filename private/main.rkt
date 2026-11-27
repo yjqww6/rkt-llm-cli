@@ -219,4 +219,25 @@
   (when newline?
     (newline output)))
 
-(define-parameter current-total-tokens (box #f) : (Boxof (Option Exact-Positive-Integer)))
+(define msg-meta-propagator : (Boxof (Listof (-> Msg Msg Void))) (box '()))
+(define (propagate-meta! [from : Msg] [to : Msg])
+  (for ([p (in-list (unbox msg-meta-propagator))])
+    (p from to)))
+
+(define #:forall (a) (with-meta [msg : Msg] [table : (Weak-HashTable Msg a)] [value : (Option a)])
+  (when value
+    (hash-set! table msg value))
+  msg)
+
+(define-syntax-parse-rule (define-msg-meta-table Name:id (~literal :) Type)
+  (begin
+    (define Name : (Weak-HashTable Msg Type) (make-weak-hasheq))
+    (set-box!
+     msg-meta-propagator
+     (cons
+      (λ ([from : Msg] [to : Msg])
+        (when (hash-has-key? Name from)
+          (hash-set! Name to (hash-ref Name from))))
+      (unbox msg-meta-propagator)))))
+
+(define-msg-meta-table total-tokens : Exact-Positive-Integer)

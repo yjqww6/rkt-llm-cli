@@ -73,10 +73,9 @@
 (define (make-default-interactive-chatter [chatter : Chatter] [default-opts : (Parameterof Options)]) : InteractiveChatter
   (define new-chatter
     (with-autosave
-        (with-total-tokens
-            (make-interactive-chat
-             (with-messages-postprocessor
-                 (with-messages-preprocessor
-                     (with-chatter-hooks chatter)))))))
+        (make-interactive-chat
+         (with-messages-postprocessor
+             (with-messages-preprocessor
+                 (with-chatter-hooks chatter))))))
   (λ (i s o)
     (new-chatter i s (merge-Options (default-opts) o))))

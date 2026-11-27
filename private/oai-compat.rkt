@@ -74,12 +74,14 @@
           [else (error 'parse-content-type-stream "invalid: ~a" l)])))
     (error 'parse-content-type-stream "no content-type")))
 
-(define (log-verbose [j : JSExpr])
+(define (check-total-tokens [j : JSExpr] [tok : (Boxof (Option Exact-Positive-Integer))])
   (match j
     [(hash* ['usage (hash* ['total_tokens t])])
      #:when (exact-positive-integer? t)
-     (set-box! (current-total-tokens) t)]
-    [else (void)])
+     (set-box! tok t)]
+    [else (void)]))
+
+(define (log-verbose [j : JSExpr])
   (when (current-verbose)
     (match j
       [(hash* ['timings (hash* ['prompt_n pp] ['prompt_per_second ppt]
@@ -99,9 +101,11 @@
 
 (define (handle-json-body [port : Input-Port] [streaming : Streaming]) : Msg
   (define s (port->bytes port))
+  (define tok : (Boxof (Option Exact-Positive-Integer)) (box #f))
   ((current-network-trace) 'recv s)
   (define j (bytes->jsexpr s))
   (log-verbose j)
+  (check-total-tokens j tok)
   (match (json-ref j 'choices 0 'message)
     [(hash* ['content content #:default ""]
             ['tool_calls (? list? tool-calls) #:default '()]
@@ -114,17 +118,19 @@
        (streaming reasoning-content 'think))
      (when (non-empty-string? content)
        (streaming str-content 'content))
-     (Msg "assistant" str-content
-          (map (λ ([tc : JSExpr]) ToolCall
-                 (match tc
-                   [(hash* ['id (? string? id) #:default ""]
-                           ['function (hash*
-                                       ['name (? string? name)]
-                                       ['arguments (? string? arguments)])])
-                    (ToolCall name arguments id)]))
-               tool-calls)
-          #f
-          (and (non-empty-string? reasoning-content) reasoning-content))]))
+     (with-meta
+         (Msg "assistant" str-content
+              (map (λ ([tc : JSExpr]) ToolCall
+                     (match tc
+                       [(hash* ['id (? string? id) #:default ""]
+                               ['function (hash*
+                                           ['name (? string? name)]
+                                           ['arguments (? string? arguments)])])
+                        (ToolCall name arguments id)]))
+                   tool-calls)
+              #f
+              (and (non-empty-string? reasoning-content) reasoning-content))
+       total-tokens (unbox tok))]))
 
 (define (on-event-stream [port : Input-Port] [handler : (-> JSExpr Void)])
   (let loop : Void ()
@@ -144,6 +150,7 @@
   (define whole-content (open-output-string))
   (define reasoning-content (open-output-string))
   (define streaming-tools : (Mutable-HashTable Integer (Option ToolCall)) (make-hasheqv))
+  (define tok : (Boxof (Option Exact-Positive-Integer)) (box #f))
   (define (merge-streaming-tools [a : (Option ToolCall)] [b : ToolCall])
     (match* (a b)
       [((ToolCall na aa ia) (ToolCall nb ab ib))
@@ -151,6 +158,7 @@
       [(#f b) b]))
   (define (handle [j : JSExpr]) : Void
     (log-verbose j)
+    (check-total-tokens j tok)
     (define delta (json-ref j 'choices 0 'delta))
     (match delta
       [(hash* ['content (? non-empty-string? content)])
@@ -177,13 +185,15 @@
       [_ (void)])
     (void))
   (define (build-msg)
-    (Msg "assistant" (get-output-string whole-content)
-         (for/list ([tc (in-hash-values streaming-tools)]
-                    #:when tc)
-           tc)
-         #f
-         (let ([s (get-output-string reasoning-content)])
-           (if (non-empty-string? s) s #f))))
+    (with-meta
+        (Msg "assistant" (get-output-string whole-content)
+             (for/list ([tc (in-hash-values streaming-tools)]
+                        #:when tc)
+               tc)
+             #f
+             (let ([s (get-output-string reasoning-content)])
+               (if (non-empty-string? s) s #f)))
+      total-tokens (unbox tok)))
   (call/interrupt
    (λ ()
      (on-event-stream port handle))

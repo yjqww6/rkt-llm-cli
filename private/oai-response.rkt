@@ -125,10 +125,11 @@
 
 (define (handle-completed [j : JSExpr] [streaming : (Option Streaming) #f])
   : (Values String Msg)
+  (define tok : (Boxof (Option Exact-Positive-Integer)) (box #f))
   (match j
     [(hash* ['usage (hash* ['total_tokens t])])
      #:when (exact-positive-integer? t)
-     (set-box! (current-total-tokens) t)]
+     (set-box! tok t)]
     [else (void)])
   (match j
     [(hash 'id (? string? id) 'output (list outputs ...) #:open)
@@ -164,7 +165,7 @@
      (when streaming
        (when reason (streaming reason 'think))
        (streaming content 'content))
-     (values id (Msg "assistant" content (reverse tools) #f reason))]))
+     (values id (with-meta (Msg "assistant" content (reverse tools) #f reason) total-tokens (unbox tok)))]))
 
 (define ((handle-output [streaming : Streaming] [finish : (String Msg -> Void)]) [j : JSExpr])
   (match j
