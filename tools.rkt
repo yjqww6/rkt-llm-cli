@@ -54,7 +54,7 @@
 
 (define current-shell-output (make-parameter #f))
 
-(define (system/string cmd)
+(define (system/string cmd timeout)
   (define o (open-output-string))
   (define out (cond
                 [(current-shell-output)
@@ -62,27 +62,48 @@
                  (λ (p)
                    (combine-output o p))]
                 [else o]))
+  (define cust (make-custodian))
   (parameterize ([current-output-port out]
-                 [current-error-port out])
-    (system cmd)
-    (get-output-string o)))
+                 [current-error-port out]
+                 [current-input-port (open-input-nowhere)]
+                 [current-custodian cust]
+                 [current-subprocess-custodian-mode 'kill]
+                 [subprocess-group-enabled #t])
+    (define t (thread (λ () (system cmd))))
+    (dynamic-wind
+     void
+     (λ ()
+       (cond
+         [(sync/timeout timeout t)
+          (get-output-string o)]
+         [else
+          (define s (get-output-string o))
+          (cond
+            [(> (string-length s) 0) (format "TIMEOUT\nOUTPUT:\n~a" s)]
+            [else "TIMEOUT"])]))
+     (λ ()
+       (custodian-shutdown-all cust)))))
 
-(define (default-shell-confirm cmd)
+(define (default-shell-confirm cmd [desc #f])
   (call/color
    'red
-   (λ () (printf "~a\tConfirm[y/n]:" cmd))
-   #:newline? #f)
+   (λ () (display cmd)))
+  (call/color
+   'blue
+   (λ () (printf "Desc: ~a" desc)))
+  (printf "Confirm[y/n]:")
   (string=? "y" (read-line)))
 
 (define current-shell-confirm (make-parameter default-shell-confirm))
 
-(define-tool (shell_exec [cmd : string #:desc "command line to be executed"])
+(define-tool (shell_exec [cmd : string #:desc "command line to be executed"]
+                         [timeout : integer #:desc "timeout in seconds. default to 60" #:def 60]
+                         [desc : string #:desc "a short description about this command for user"])
   #:desc (format "execute shell command. system type: ~a" (system-type 'os))
   (cond
     [(current-shell-confirm)
-     (if ((current-shell-confirm) cmd)
-         (system/string cmd)
+     (if ((current-shell-confirm) cmd desc)
+         (system/string cmd timeout)
          "Error: rejected by user")]
     [else
-     (sleep 2)
-     (system/string cmd)]))
+     (system/string cmd timeout)]))
