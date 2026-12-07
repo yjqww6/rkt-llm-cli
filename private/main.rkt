@@ -176,8 +176,6 @@
   [min-p : (Nullable Flonum)]
   [repeat-penalty : (Nullable Flonum)])
 
-(define-parameter current-reasoning-delta 'reasoning_content : Symbol)
-
 (define-parameter current-verbose #f : Boolean)
 (define-parameter current-network-trace void : (-> (U 'send 'recv) (U Bytes String) Void))
 

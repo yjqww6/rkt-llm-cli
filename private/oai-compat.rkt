@@ -4,7 +4,9 @@
          racket/match
          racket/string
          racket/port)
-(provide chat completion)
+(provide chat completion current-reasoning-delta build-oai-compat-message)
+
+(define-parameter current-reasoning-delta 'reasoning_content : Symbol)
 
 (define (build-oai-compat-message [message : Msg]) : (Immutable-HashTable Symbol JSExpr)
   (match-define (Msg role content tool-calls tool-call-id reasoning-content) message)
