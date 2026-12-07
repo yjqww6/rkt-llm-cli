@@ -128,14 +128,14 @@
 
 (define-msg-meta-table compacted-history : History)
 
-(define (lookup-compacted [history : History (current-history)] #:recur? [recur : Boolean #t])
+(define (lookup-compacted [history : History (current-history)] #:recur? [recur : Boolean #t]) : (Listof History)
   (let loop ([h history] [compacted : (Listof History) '()])
     (match h
       [(cons (and user (struct* Msg ([role "user"]))) _)
        (cond
          [(hash-ref compacted-history user (λ () #f))
           =>
-          (λ (h) (if recur (loop h (cons h compacted)) h))]
+          (λ (h) (if recur (loop h (cons h compacted)) (list h)))]
          [else compacted])]
       [else compacted])))
 
@@ -156,6 +156,21 @@
      (hash-set! compacted-history new-history (current-history))
      (clear)
      (current-history (list new-history))]))
+
+(define (export-history [f : Path-String] [include-compacted : Boolean #f])
+  (local-require "private/oai-compat.rkt"
+                 "private/types.rkt")
+  (define h : History
+    (cond [(not include-compacted) (current-history)]
+          [else
+           (define c (lookup-compacted))
+           (apply append (reverse (cons (current-history) c)))]))
+  (call-with-output-file f
+    (λ ([p : Output-Port])
+      (for ([m (in-list h)])
+        (write-string (jsexpr->string (build-oai-compat-message m)) p)
+        (newline p)))
+    #:exists 'replace))
 #;
 (module+ main
   (use-endpoint)
