@@ -65,3 +65,7 @@
   (define r (restore-pasted base h))
   (when r
     (current-pasted r)))
+
+(: prepend-param! (All (a) (Parameterof (Listof a)) a -> Void))
+(define (prepend-param! param v)
+  (param (cons v (param))))
