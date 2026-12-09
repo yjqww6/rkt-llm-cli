@@ -51,7 +51,7 @@
 
 (define-type History (Listof Msg))
 
-(struct Tool ([name : String] [desc : JSExpr] [callback : (-> String MessageContent)])
+(struct Tool ([name : String] [desc : Ordered-JSExpr] [callback : (-> String MessageContent)])
   #:property prop:custom-write
   (λ (tool port mode)
     (fprintf port "#<Tool:~a>" (Tool-name tool))))
@@ -75,21 +75,6 @@
 (: is-null? (All (a) (-> (Nullable a) Boolean : 'null)))
 (define (is-null? a) (eq? 'null a))
 
-(: hash-add (All (K V) (->* ((Immutable-HashTable K V)) #:rest-star (K (Nullable V)) (Immutable-HashTable K V))))
-(define (hash-add h . kv*)
-  (let loop ([h : (Immutable-HashTable K V) h]
-             [kv* : (Rec x (U Null (List* K (U 'null V) x))) kv*])
-    (match kv*
-      ['() h]
-      [(list* k v r)
-       (if (is-null? v)
-           (loop h r)
-           (loop (hash-set h k v) r))])))
-
-(: hash-build (All (K V) (->* () #:rest-star (K (Nullable V)) (Immutable-HashTable K V))))
-(define (hash-build . kv*)
-  (apply hash-add ((inst hasheq K V)) kv*))
-
 (: null->nullable (All (a) (Listof a) -> (Nullable (Pairof a (Listof a)))))
 (define (null->nullable l)
   (if (null? l)
@@ -100,7 +85,7 @@
 (define (false->nullable a)
   (if a a 'null))
 
-(: json-ref (JSExpr (U Integer Symbol) * -> JSExpr))
+(: json-ref (Ordered-JSExpr (U Integer Symbol) * -> Ordered-JSExpr))
 (define (json-ref j . k*)
   (let loop ([j j] [k* k*])
     (match* (j k*)
@@ -109,11 +94,27 @@
        (if (> (length j) k)
            (loop (list-ref j k) k*)
            'null)]
-      [((? hash? j) (cons (? symbol? k) k*))
-       (if (hash-has-key? j k)
-           (loop (hash-ref j k) k*)
-           'null)]
+      [((? JObj? j) (cons (? symbol? k) k*))
+       (loop (jobj-ref j k (λ () 'null)) k*)]
       [(_ _) 'null])))
+
+(: jobj-build (->* () #:rest-star (Symbol Ordered-JSExpr) JObj))
+(define (jobj-build . kv*)
+  (JObj (let loop ([kv* kv*])
+          (match kv*
+            ['() '()]
+            [(list* k v r) #:when (is-null? v) (loop r)]
+            [(list* k v r) (cons (cons k v) (loop r))]))))
+
+(: jobj-add (->* (JObj) #:rest-star (Symbol Ordered-JSExpr) JObj))
+(define (jobj-add o . kv*)
+  (let loop ([o : JObj o] [kv* kv*])
+    (match kv*
+      ['() o]
+      [(list* k v r)
+       (if (is-null? v)
+           (loop o r)
+           (loop (jobj-set o k v) r))])))
 
 (: merge-right (All (a) (Nullable a) (Nullable a) -> (Nullable a)))
 (define (merge-right a b)
@@ -168,7 +169,7 @@
   [grammar : (Nullable String)]
   [enable-thinking : (Nullable Boolean)]
   [reasoning-effort : (Nullable String)]
-  [extra-options : (Nullable (Immutable-HashTable Symbol JSExpr))]
+  [extra-options : (Nullable JObj)]
   ;; sampling
   [temperature : (Nullable Flonum)]
   [top-k : (Nullable Positive-Integer)]

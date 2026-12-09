@@ -2,6 +2,7 @@
 (require "main.rkt"
          "tool-template.rkt"
          "private/types.rkt"
+         (submod "private/types.rkt" ext)
          "private/main.rkt"
          "private/endpoint.rkt"
          racket/match)
@@ -21,15 +22,9 @@
        (λ (tool)
          ((Tool-callback tool) (fix-arguments tool arg)))]
       [else (error 'default-tool-callback "~a not found" name)]))
-  (define tool-args : (Listof (HashTable Symbol String))
-    (map
-     (λ ([tc : ToolCall])
-       (match-define (ToolCall name args id) tc)
-       (hasheq 'name name 'arguments args))
-     tcs))
   (define tool-resps : (Listof MessageContent)
-    (for/list ([arg (in-list tool-args)])
-      (match-define (hash* ['name (? string? name)] ['arguments arguments]) arg)
+    (for/list ([tc (in-list tcs)])
+      (match-define (ToolCall name arguments _) tc)
       (call/color
        'blue
        (λ () (printf "Executing ~a: ~a" name arguments)))
@@ -49,22 +44,27 @@
      (execute-tools tcs)]
     [else #f]))
 
-(define (query-arg-type [tool : Tool] [param : Symbol])
+(define (query-arg-type [tool : Tool] [param : Symbol]) : (U 'str 'json)
   (match (json-ref (Tool-desc tool) 'function 'parameters 'properties param)
-    [(hash 'type (or "string" "str" "text" "varchar" "char" "enum") #:open) 'str]
-    [(hash 'anyOf (list (hash 'type "string") (hash 'type "null")) #:open) 'str]
+    [(jobj* ['type (or "string" "str" "text" "varchar" "char" "enum")]) 'str]
+    [(jobj* ['anyOf (list (jobj* ['type "string"]) (jobj* ['type "null"]))]) 'str]
     [_ 'json]))
 
 (define (fix-arguments [tool : Tool] [arguments : String]) : String
-  (define args (string->jsexpr arguments))
+  (define args (string->ojson arguments))
   (cond
-    [(hash? args)
-     (jsexpr->string
-      (for/hasheq : (HashTable Symbol JSExpr) ([(k v) (in-hash args)])
-        (if (and (eq? (query-arg-type tool k) 'str)
-                 (not (string? v)))
-            (values k (jsexpr->string v))
-            (values k v))))]
+    [(JObj? args)
+     (ojson->string
+      (for/fold ([ls : (Listof (Pairof Symbol Ordered-JSExpr)) '()]
+                #:result (JObj (reverse ls)))
+                ([kv (in-list (JObj-assoc args))])
+        (match-define (cons k v) kv)
+        (cons (cons k
+                    (if (and (eq? (query-arg-type tool k) 'str)
+                             (not (string? v)))
+                        (ojson->string v)
+                        v))
+              ls)))]
     [else (error 'fix-arguments "invalid arguments")]))
 
 (define ((run-message/tools [old-run-message : (-> (U String 'continue 'redo) Any) (current-repl-run-message)])

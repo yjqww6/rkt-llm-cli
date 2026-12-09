@@ -1,10 +1,10 @@
 #lang racket/base
 (require (for-syntax racket/base)
          "private/main.rkt"
+         "private/ordered-json.rkt"
          racket/system
          syntax/parse/define
-         racket/port
-         json)
+         racket/port)
 (provide define-tool tool->string tools->string (struct-out Tool)
          shell_exec default-shell-confirm current-shell-confirm current-shell-output)
 
@@ -22,35 +22,35 @@
                        (~optional (~seq #:items Items:expr)))
                       ...]
       #:with Prop
-      #'(hasheq 'type (symbol->string 'Type)
-                'description Desc
-                (~? (~@ 'enum Enum))
-                (~? (~@ 'items Items))))))
+      #'(jobj-build 'type (symbol->string 'Type)
+                    'description Desc
+                    (~? (~@ 'enum Enum))
+                    (~? (~@ 'items Items))))))
 
 (define-syntax-parser define-tool
   [(_ (Name:id Param:Param ...) #:desc Desc:expr Body:expr ...+)
    #'(define Name
        (Tool
         (symbol->string 'Name)
-        (hasheq
+        (jobj-build
          'type "function"
          'function
-         (hasheq 'name (symbol->string 'Name)
-                 'description Desc
-                 'parameters
-                 (hasheq 'type "object"
-                         'properties (hasheq (~@ 'Param.Name Param.Prop) ...)
-                         'required (map symbol->string (list 'Param.Required ... ...)))))
+         (jobj-build 'name (symbol->string 'Name)
+                     'description Desc
+                     'parameters
+                     (jobj-build 'type "object"
+                                 'properties (jobj-build (~@ 'Param.Name Param.Prop) ...)
+                                 'required (map symbol->string (list 'Param.Required ... ...)))))
         (λ (arg)
-          (define h (string->jsexpr arg))
-          (define Param.Name (hash-ref h 'Param.Name Param.Def ...)) ...
+          (define h (string->ojson arg))
+          (define Param.Name (jobj-ref h 'Param.Name Param.Def ...)) ...
           Body ...)))])
 
 (define (tool->string tool)
-  (jsexpr->string (Tool-desc tool)))
+  (ojson->string (Tool-desc tool)))
 
 (define (tools->string tools)
-  (jsexpr->string (map Tool-desc tools)))
+  (ojson->string (map Tool-desc tools)))
 
 (define current-shell-output (make-parameter #f))
 

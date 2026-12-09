@@ -1,6 +1,7 @@
 #lang typed/racket/base/shallow
 (require "main.rkt"
          "types.rkt"
+         (submod "types.rkt" ext)
          racket/match
          racket/string
          racket/port)
@@ -8,19 +9,19 @@
 
 (define-parameter current-reasoning-delta 'reasoning_content : Symbol)
 
-(define (build-oai-compat-message [message : Msg]) : (Immutable-HashTable Symbol JSExpr)
+(define (build-oai-compat-message [message : Msg]) : JObj
   (match-define (Msg role content tool-calls tool-call-id reasoning-content) message)
-  (hash-build
+  (jobj-build
    'role role
    'tool_calls
    (null->nullable
     (map (λ ([tc : ToolCall])
            (match-define (ToolCall name arguments id) tc)
-           (hash-build
+           (jobj-build
             'type "function"
             'id id
             'function
-            (hasheq 'name name 'arguments arguments)))
+            (jobj-build 'name name 'arguments arguments)))
          tool-calls))
    'tool_call_id (false->nullable tool-call-id)
    'content
@@ -30,18 +31,18 @@
       (map (λ ([item : (U String Image)])
              (cond
                [(string? item)
-                (hasheq 'type "text" 'text item)]
+                (jobj-build 'type "text" 'text item)]
                [else
                 (define d (string-append "data:image/jpeg;base64,"
                                          (bytes->string/latin-1 (base64-encode (Image-data item) #""))))
-                (hasheq 'type "image_url" 'image_url (hasheq 'url d))]))
+                (jobj-build 'type "image_url" 'image_url (jobj-build 'url d))]))
            content)])
    (current-reasoning-delta) (false->nullable reasoning-content)))
 
 (define (build-body-common [options : Options])
-  (hash-add
+  (jobj-add
    (if (is-null? (Options-extra-options options))
-       ((inst hasheq Symbol JSExpr))
+       (JObj '())
        (Options-extra-options options))
    'temperature (Options-temperature options)
    'top_k (Options-top-k options)
@@ -50,18 +51,18 @@
    'repeat_penalty (Options-repeat-penalty options)
    'stream (merge-right #t (Options-stream options))
    'stream_options (if (Options-stream options)
-                       (hasheq 'include_usage #t)
+                       (jobj-build 'include_usage #t)
                        'null)
    'max_tokens (Options-max-tokens options)
    'stop (null->nullable (Options-stop options))
    'grammar (Options-grammar options)
    'model (Options-model options)
-   'chat_template_kwargs (hash-build 'reasoning_effort (Options-reasoning-effort options)
+   'chat_template_kwargs (jobj-build 'reasoning_effort (Options-reasoning-effort options)
                                      'enable_thinking (Options-enable-thinking options))))
 
 (define (build-chat-body [messages : History] [options : Options])
-  (jsexpr->bytes
-   (hash-add (build-body-common options)
+  (ojson->bytes
+   (jobj-add (build-body-common options)
              'messages (map build-oai-compat-message messages)
              'tools (null->nullable (map Tool-desc (Options-tools options))))))
 
@@ -76,24 +77,24 @@
           [else (error 'parse-content-type-stream "invalid: ~a" l)])))
     (error 'parse-content-type-stream "no content-type")))
 
-(define (check-total-tokens [j : JSExpr] [tok : (Boxof (Option Exact-Positive-Integer))])
+(define (check-total-tokens [j : Ordered-JSExpr] [tok : (Boxof (Option Exact-Positive-Integer))]) : Void
   (match j
-    [(hash* ['usage (hash* ['total_tokens t])])
+    [(jobj* ['usage (jobj* ['total_tokens t])])
      #:when (exact-positive-integer? t)
      (set-box! tok t)]
     [else (void)]))
 
-(define (log-verbose [j : JSExpr])
+(define (log-verbose [j : Ordered-JSExpr]) : Void
   (when (current-verbose)
     (match j
-      [(hash* ['timings (hash* ['prompt_n pp] ['prompt_per_second ppt]
+      [(jobj* ['timings (jobj* ['prompt_n pp] ['prompt_per_second ppt]
                                ['predicted_n tg] ['predicted_per_second tgt])])
        (call/color
         'blue
         (λ ()
           (printf "PROMPT\t~a tokens, ~a tokens/s~%" pp ppt)
           (printf "EVAL\t~a tokens, ~a tokens/s" tg tgt)))]
-      [(hash* ['usage (hash* ['prompt_tokens pp] ['completion_tokens tg])])
+      [(jobj* ['usage (jobj* ['prompt_tokens pp] ['completion_tokens tg])])
        (call/color
         'blue
         (λ ()
@@ -105,11 +106,11 @@
   (define s (port->bytes port))
   (define tok : (Boxof (Option Exact-Positive-Integer)) (box #f))
   ((current-network-trace) 'recv s)
-  (define j (bytes->jsexpr s))
+  (define j (bytes->ojson s))
   (log-verbose j)
   (check-total-tokens j tok)
   (match (json-ref j 'choices 0 'message)
-    [(hash* ['content content #:default ""]
+    [(jobj* ['content content #:default ""]
             ['tool_calls (? list? tool-calls) #:default '()]
             [(current-reasoning-delta) reasoning-content #:default #f])
      (define str-content
@@ -122,19 +123,18 @@
        (streaming str-content 'content))
      (with-meta
          (Msg "assistant" str-content
-              (map (λ ([tc : JSExpr]) ToolCall
+              (map (λ ([tc : Ordered-JSExpr]) : ToolCall
                      (match tc
-                       [(hash* ['id (? string? id) #:default ""]
-                               ['function (hash*
-                                           ['name (? string? name)]
-                                           ['arguments (? string? arguments)])])
+                       [(jobj* ['id (? string? id) #:default ""]
+                               ['function (jobj* ['name (? string? name)]
+                                                 ['arguments (? string? arguments)])])
                         (ToolCall name arguments id)]))
                    tool-calls)
               #f
               (and (non-empty-string? reasoning-content) reasoning-content))
        total-tokens (unbox tok))]))
 
-(define (on-event-stream [port : Input-Port] [handler : (-> JSExpr Void)])
+(define (on-event-stream [port : Input-Port] [handler : (-> Ordered-JSExpr Void)])
   (let loop : Void ()
     (define l (read-line port 'any))
     (unless (eof-object? l)
@@ -144,7 +144,7 @@
       [(not (non-empty-string? l)) (loop)]
       [(string=? l "data: [DONE]") (void)]
       [(string-prefix? l "data: ")
-       (handler (string->jsexpr (substring l 6)))
+       (handler (string->ojson (substring l 6)))
        (loop)]
       [else (loop)])))
 
@@ -158,26 +158,26 @@
       [((ToolCall na aa ia) (ToolCall nb ab ib))
        (ToolCall (string-append na nb) (string-append aa ab) (string-append ia ib))]
       [(#f b) b]))
-  (define (handle [j : JSExpr]) : Void
+  (define (handle [j : Ordered-JSExpr]) : Void
     (log-verbose j)
     (check-total-tokens j tok)
     (define delta (json-ref j 'choices 0 'delta))
     (match delta
-      [(hash* ['content (? non-empty-string? content)])
+      [(jobj* ['content (? non-empty-string? content)])
        (write-string content whole-content)
        (streaming content 'content)]
       [_ (void)])
     (match delta
-      [(hash* [(current-reasoning-delta) (? non-empty-string? content)])
+      [(jobj* [(current-reasoning-delta) (? non-empty-string? content)])
        (write-string content reasoning-content)
        (streaming content 'think)]
       [_ (void)])
     (match delta
-      [(hash* ['tool_calls
-               (list (hash* ['index index #:default 0]
+      [(jobj* ['tool_calls
+               (list (jobj* ['index index #:default 0]
                             ['id id #:default ""]
                             ['function
-                             (hash* ['name (? string? name) #:default ""]
+                             (jobj* ['name (? string? name) #:default ""]
                                     ['arguments (? string? arguments) #:default ""])]))])
        ((inst hash-update! Integer (Option ToolCall))
         streaming-tools (if (exact-integer? index) index 0)
@@ -222,8 +222,8 @@
     (close-input-port body)))
 
 (define (build-completion-body [prompt : String] [options : Options])
-  (jsexpr->bytes
-   (hash-set (build-body-common options) 'prompt prompt)))
+  (ojson->bytes
+   (jobj-set (build-body-common options) 'prompt prompt)))
 
 (define (completion [prompt : String] [streaming : Streaming] [opt : Options])
   (define data (build-completion-body prompt opt))
@@ -236,7 +236,7 @@
   (unless (string-contains? (bytes->string/latin-1 status) "200")
     (error 'send "status: ~a" status))
   (define streaming? (parse-content-type-streaming? headers))
-  (define (handle [j : JSExpr])
+  (define (handle [j : Ordered-JSExpr])
     (log-verbose j)
     (define text (json-ref j 'choices 0 'text))
     (when (string? text)
@@ -248,7 +248,7 @@
     [(not streaming?)
      (define s (port->bytes body))
      ((current-network-trace) 'recv s)
-     (define j (bytes->jsexpr s))
+     (define j (bytes->ojson s))
      (handle j)]
     [else
      (call/interrupt

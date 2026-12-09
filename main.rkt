@@ -168,7 +168,7 @@
   (call-with-output-file f
     (λ ([p : Output-Port])
       (for ([m (in-list h)])
-        (write-string (jsexpr->string (build-oai-compat-message m)) p)
+        (write-string (ojson->string (build-oai-compat-message m)) p)
         (newline p)))
     #:exists 'replace))
 #;

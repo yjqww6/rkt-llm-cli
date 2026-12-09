@@ -2,7 +2,8 @@
 (require racket/string
          racket/match
          "private/main.rkt"
-         "private/types.rkt")
+         "private/types.rkt"
+         (submod "private/types.rkt" ext))
 (provide (all-defined-out))
 
 (define (match-all [rx : PRegexp] [str : String]) : (Listof (Listof String))
@@ -15,7 +16,7 @@
        (assert (andmap string? r))
        r)]))
 
-(define (make-nous-system-template [tools : (Listof JSExpr)] [system : (Option String)])
+(define (make-nous-system-template [tools : (Listof Ordered-JSExpr)] [system : (Option String)])
   (define prefix #<<TPL
 # Tools
 
@@ -43,19 +44,19 @@ TPL
       (if system system "")
       (if system "\n\n" "")
       prefix
-      (string-join (map jsexpr->string tools) "\n")
+      (string-join (map ojson->string tools) "\n")
       suffix)]))
 
 (define (parse-nous-toolcall [response : String]) : (Listof ToolCall)
   (for/list ([call (in-list (match-all #px"<tool_call>\\s*(.*?)\\s*</tool_call>" response))])
-    (match (string->jsexpr (car call))
-      [(hash* ['name (? string? name)] ['arguments arguments])
-       (ToolCall name (jsexpr->string arguments) "")])))
+    (match (string->ojson (car call))
+      [(jobj* ['name (? string? name)] ['arguments arguments])
+       (ToolCall name (ojson->string arguments) "")])))
 
 (define (make-nous-response [response : String])
   (string-append "<tool_response>" response "</tool_response>"))
 
-(define (make-step-system-template [tools : (Listof JSExpr)] [system : (Option String)])
+(define (make-step-system-template [tools : (Listof Ordered-JSExpr)] [system : (Option String)])
   (define prefix #<<TPL
 # Tools
 
@@ -102,7 +103,7 @@ TPL
       (if system system "")
       (if system "\n\n" "")
       prefix
-      (string-join (map jsexpr->string tools) "\n" #:before-first "\n")
+      (string-join (map ojson->string tools) "\n" #:before-first "\n")
       suffix)]))
 
 (define (parse-step-response [response : String] [repair : (String Symbol -> (U 'str 'json))]) : (Listof ToolCall)
@@ -110,7 +111,8 @@ TPL
     [(list _ function-name inner-content)
      #:when (and function-name inner-content)
      (define parameters
-       (for/fold ([h : (HashTable Symbol JSExpr) (hasheq)])
+       (for/fold ([ls : (Listof (Pairof Symbol Ordered-JSExpr)) '()]
+                  #:result (JObj (reverse ls)))
                  ([param (in-list (match-all #px"<parameter=([^>]+)>\n(.*?)\n</parameter>" inner-content))])
          (match-define (list p a) param)
          (define k (string->symbol p))
@@ -118,9 +120,9 @@ TPL
            (case (repair function-name k)
              [(str) a]
              [(json) (with-handlers ([exn:fail:read? (λ (e) a)])
-                       (string->jsexpr a))]))
-         (hash-set h k v)))
-     (list (ToolCall function-name (jsexpr->string parameters) ""))]
+                       (string->ojson a))]))
+         (cons (cons k v) ls)))
+     (list (ToolCall function-name (ojson->string parameters) ""))]
     [_ '()]))
 
 (define (make-step-response [response : String])

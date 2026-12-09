@@ -2,6 +2,7 @@
 (require "main.rkt"
          "types.rkt"
          "chat.rkt"
+         (submod "types.rkt" ext)
          racket/match
          racket/string
          racket/list
@@ -9,7 +10,7 @@
 
 (provide chat)
 
-(: build-message (Msg -> (Listof JSExpr)))
+(: build-message (Msg -> (Listof Ordered-JSExpr)))
 (define (build-message msg)
   (match-define (Msg role content tcs id reasoning) msg)
   (define (->text-type)
@@ -20,38 +21,38 @@
     [(or (string=? role "user") (string=? role "assistant"))
      (append
       (if (and (string=? role "assistant") (string? reasoning) (non-empty-string? reasoning))
-          (list (hasheq 'type "reasoning"
-                        'content (list (hasheq 'type "reasoning_text" 'text reasoning))
-                        'summary '()))
+          (list (jobj-build 'type "reasoning"
+                            'content (list (jobj-build 'type "reasoning_text" 'text reasoning))
+                            'summary '()))
           '())
       (list
        (cond
          [(string? content)
-          (hasheq 'role role 'type "message" 'content (list (hasheq 'type (->text-type) 'text content)))]
+          (jobj-build 'role role 'type "message" 'content (list (jobj-build 'type (->text-type) 'text content)))]
          [else
-          (hash-build
+          (jobj-build
            'role role
            'type "message"
            'content
            (map (λ ([item : (U String Image)])
                   (cond
                     [(string? item)
-                     (hasheq 'type (->text-type) 'text item)]
+                     (jobj-build 'type (->text-type) 'text item)]
                     [else
                      (define d (string-append "data:image/jpeg;base64,"
                                               (bytes->string/latin-1 (base64-encode (Image-data item) #""))))
-                     (hasheq 'type "input_image" 'image_url d)]))
+                     (jobj-build 'type "input_image" 'image_url d)]))
                 content))]))
       (map (λ ([tc : ToolCall])
              (match-define (ToolCall name arg id) tc)
-             (hasheq 'type "function_call"
-                     'name name
-                     'arguments arg
-                     'call_id id))
+             (jobj-build 'type "function_call"
+                         'name name
+                         'arguments arg
+                         'call_id id))
            tcs))]
     [(string=? role "tool")
      (assert (string? content))
-     (list (hash-build
+     (list (jobj-build
             'type "function_call_output"
             'call_id id
             'role role
@@ -60,19 +61,18 @@
      (error 'build-messages "unknown role: ~a" role)]))
 
 (define (build-messages [msgs : (Listof Msg)])
-  (let loop : (Listof JSExpr) ([h msgs])
+  (let loop : (Listof Ordered-JSExpr) ([h msgs])
     (cond
       [(null? h) '()]
       [else (append (build-message (car h)) (loop (cdr h)))])))
 
-(define (rewrite-tool [tool : JSExpr]) : JSExpr
+(define (rewrite-tool [tool : Ordered-JSExpr]) : Ordered-JSExpr
   (match tool
-    [(hash 'function func 'type "function" #:open)
-     #:when (hash? func)
-     (hash-set func 'type "function")]
+    [(jobj* ['function (? JObj? func)] ['type "function"])
+     (jobj-set func 'type "function")]
     [_ (error 'rewrite-tool "invalid tool: ~a" tool)]))
 
-(define (build-oai-response-request [msgs : (Listof Msg)] [prev-resp-id : (Option String)] [options : Options]) : (Immutable-HashTable Symbol JSExpr)
+(define (build-oai-response-request [msgs : (Listof Msg)] [prev-resp-id : (Option String)] [options : Options]) : Ordered-JSExpr
   (define-values (system his)
     (match msgs
       [(cons (and h (struct* Msg ([role "system"] [content (? string? s)]))) r) (values s r)]
@@ -81,9 +81,9 @@
     (match his
       [(list msg) (build-message msg)]
       [_ (build-messages his)]))
-  (hash-add
+  (jobj-add
    (if (is-null? (Options-extra-options options))
-       ((inst hasheq Symbol JSExpr))
+       (JObj '())
        (Options-extra-options options))
    'model (Options-model options)
    'input input
@@ -109,7 +109,7 @@
           [else (error 'parse-content-type-stream "invalid: ~a" l)])))
     (error 'parse-content-type-stream "no content-type")))
 
-(define (on-event-stream [port : Input-Port] [handler : (-> JSExpr Void)])
+(define (on-event-stream [port : Input-Port] [handler : (-> Ordered-JSExpr Void)])
   (let loop : Void ()
     (define l (read-line port 'any))
     (unless (eof-object? l)
@@ -119,69 +119,70 @@
       [(not (non-empty-string? l)) (loop)]
       [(string=? l "data: [DONE]") (void)]
       [(string-prefix? l "data: ")
-       (handler (string->jsexpr (substring l 6)))
+       (handler (string->ojson (substring l 6)))
        (loop)]
       [else (loop)])))
 
-(define (handle-completed [j : JSExpr] [streaming : (Option Streaming) #f])
+(define (handle-completed [j : Ordered-JSExpr] [streaming : (Option Streaming) #f])
   : (Values String Msg)
   (define tok : (Boxof (Option Exact-Positive-Integer)) (box #f))
   (match j
-    [(hash* ['usage (hash* ['total_tokens t])])
+    [(jobj* ['usage (jobj* ['total_tokens t])])
      #:when (exact-positive-integer? t)
      (set-box! tok t)]
     [else (void)])
   (match j
-    [(hash 'id (? string? id) 'output (list outputs ...) #:open)
+    [(jobj* ['id (? string? id)] ['output (list outputs ...)])
      (define-values (reason content tools)
        (for/fold
         ([reason : (Option String) #f]
          [content : String ""]
          [tools : (Listof ToolCall) '()])
-        ([j : JSExpr (in-list outputs)])
-         (match j
-           [(hash 'content j #:open)
+        ([o (in-list outputs)])
+         (match o
+           [(jobj* ['content c])
             (cond
-              [(string? j) (values reason (string-append content j) tools)]
-              [(list? j)
+              [(string? c) (values reason (string-append content c) tools)]
+              [(list? c)
                (for/fold ([reason : (Option String) reason]
                           [content : String content]
                           [tools : (Listof ToolCall) tools])
-                         ([j (in-list j)])
-                 (match j
-                   [(hash 'type "reasoning_text" 'text (? string? text) #:open)
+                         ([o2 (in-list c)])
+                 (match o2
+                   [(jobj* ['type "reasoning_text"] ['text (? string? text)])
                     (values (if reason (string-append reason text) text)
                             content
                             tools)]
-                   [(hash 'type "output_text" 'text (? string? text) #:open)
+                   [(jobj* ['type "output_text"] ['text (? string? text)])
                     (values reason (string-append content text) tools)]))]
               [else
-               (error 'handle-completed "invalid response: ~a" j)])]
-           [(hash 'type "function_call" 'call_id (? string? id) 'name (? string? name) 'arguments (? string? arguments) #:open)
+               (error 'handle-completed "invalid response: ~a" c)])]
+           [(jobj* ['type "function_call"] ['call_id (? string? call-id)] ['name (? string? name)] ['arguments (? string? arguments)])
             (values reason
                     content
-                    (cons (ToolCall name arguments id) tools))]
+                    (cons (ToolCall name arguments call-id) tools))]
            [_ (values reason content tools)])))
      (when streaming
        (when reason (streaming reason 'think))
        (streaming content 'content))
-     (values id (with-meta (Msg "assistant" content (reverse tools) #f reason) total-tokens (unbox tok)))]))
+     (values id
+             (with-meta (Msg "assistant" content (reverse tools) #f reason) total-tokens (unbox tok)))]))
 
-(define ((handle-output [streaming : Streaming] [finish : (String Msg -> Void)]) [j : JSExpr])
+(define ((handle-output [streaming : Streaming] [finish : (String Msg -> Void)]) [j : Ordered-JSExpr]) : Void
   (match j
-    [(hash 'type "response.completed" 'response response #:open)
+    [(jobj* ['type "response.completed"] ['response response])
      (let-values ([(id msg) (handle-completed response)])
        (finish id msg))]
-    [(hash 'type "response.output_text.delta" 'delta (? string? text) #:open)
+    [(jobj* ['type "response.output_text.delta"] ['delta (? string? text)])
      (streaming text 'content)]
-    [(hash 'type "response.reasoning_text.delta" 'delta (? string? text) #:open)
+    [(jobj* ['type "response.reasoning_text.delta"] ['delta (? string? text)])
      (streaming text 'think)]
     [else (void)]))
 
 
 (define (chat
          [msgs : History] [streaming : Streaming] [opt : Options])
-  (define data (jsexpr->bytes (build-oai-response-request msgs #f opt)))
+  (define data (ojson->bytes (build-oai-response-request msgs #f opt)))
   ((current-network-trace) 'send data)
   (define-values (status headers body)
     (http-sendrecv/url (string->url (cast (Options-endpoint opt) String))
@@ -200,6 +201,6 @@
             (error 'chat "incomplete"))
           (let ([b (port->bytes body)])
             ((current-network-trace) 'recv b)
-            (handle-completed (bytes->jsexpr b) streaming)))
+            (handle-completed (bytes->ojson b) streaming)))
       (close-input-port body)))
   msg)

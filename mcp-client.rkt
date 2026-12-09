@@ -28,7 +28,9 @@
          racket/match
          racket/string
          net/http-client
-         net/url)
+         net/url
+         "private/main.rkt"
+         "private/ordered-json.rkt")
 
 (provide
  ;; config
@@ -142,10 +144,10 @@
     (with-handlers ([exn:fail?
                      (lambda (e)
                        (eprintf "mcp-client: ignoring bad JSON line: ~a~n" line))])
-      (define msg (string->jsexpr line))
+      (define msg (string->ojson line))
       ;; A response carries an `id` that matches a pending request.
-      (when (hash-has-key? msg 'id)
-        (define id (hash-ref msg 'id))
+      (when (jobj-has-key? msg 'id)
+        (define id (jobj-ref msg 'id))
         (define ch (hash-ref (mcp-stdio-session-pending session) id #f))
         (when ch
           (channel-put ch msg))))))
@@ -153,9 +155,9 @@
 ;; A sentinel used to signal that the server went away.
 (define (mcp-response-eof) (quote mcp-response-eof))
 
-;; Serialise a jsexpr as a single newline-terminated JSON line.
+;; Serialise an ojson as a single newline-terminated JSON line.
 (define (send-json out obj)
-  (write-string (jsexpr->string obj) out)
+  (write-string (ojson->string obj) out)
   (newline out)
   (flush-output out))
 
@@ -170,26 +172,26 @@
   (define ch (make-channel))
   (hash-set! (mcp-stdio-session-pending session) id ch)
   (send-json (mcp-stdio-session-stdin session)
-             (hasheq 'jsonrpc "2.0" 'id id 'method method 'params params))
+             (jobj-build 'jsonrpc "2.0" 'id id 'method method 'params params))
   (define resp (channel-get ch))
   (hash-remove! (mcp-stdio-session-pending session) id)
   (cond
     [(equal? resp (mcp-response-eof))
      (error 'mcp-stdio-request "MCP server closed connection while waiting for ~a" method)]
-    [(hash-has-key? resp 'error)
-     (define err (hash-ref resp 'error))
+    [(jobj-has-key? resp 'error)
+     (define err (jobj-ref resp 'error))
      (error 'mcp-stdio-request
             (format "MCP ~a failed: ~a (code ~a)"
                     method
-                    (or (hash-ref err 'message #f) "unknown error")
-                    (hash-ref err 'code #f)))]
+                    (or (jobj-ref err 'message (λ () #f)) "unknown error")
+                    (jobj-ref err 'code (λ () #f))))]
     [else
-     (hash-ref resp 'result)]))
+     (jobj-ref resp 'result)]))
 
 ;; Send a JSON-RPC notification over stdio (no response expected).
 (define (mcp-stdio-notify session method params)
   (send-json (mcp-stdio-session-stdin session)
-             (hasheq 'jsonrpc "2.0" 'method method 'params params)))
+             (jobj-build 'jsonrpc "2.0" 'method method 'params params)))
 
 ;; Close the stdio session: signal EOF to the server, wait for it to exit,
 ;; then close the remaining pipes so nothing leaks.
@@ -242,11 +244,11 @@
                         (lambda (e)
                           (eprintf "mcp-client: ignoring bad SSE data line: ~a~n" line)
                           (loop))])
-         (define msg (string->jsexpr json-str))
+         (define msg (string->ojson json-str))
          (cond
-           [(and (hash-has-key? msg 'id)
-                 (or (hash-has-key? msg 'result)
-                     (hash-has-key? msg 'error)))
+           [(and (jobj-has-key? msg 'id)
+                 (or (jobj-has-key? msg 'result)
+                     (jobj-has-key? msg 'error)))
             msg]
            [else (loop)]))]
       [else (loop)])))
@@ -273,7 +275,7 @@
                 (list (format "Mcp-Session-Id: ~a"
                               (mcp-http-session-session-id session))))
         headers))
-  (define body (jsexpr->string msg))
+  (define body (ojson->string msg))
   (define-values (status-bytes resp-headers body-port)
     (http-sendrecv/url u
                        #:method "POST"
@@ -292,7 +294,7 @@
           (define body-str (port->string body-port))
           (if (string=? (string-trim body-str) "")
               #f
-              (string->jsexpr body-str))])]))
+              (string->ojson body-str))])]))
   (close-input-port body-port)
   (values status-code resp-headers msg*))
 
@@ -301,25 +303,25 @@
   (define id (mcp-http-next-id session))
   (define-values (status headers msg)
     (mcp-http-post session
-                   (hasheq 'jsonrpc "2.0" 'id id 'method method 'params params)))
+                   (jobj-build 'jsonrpc "2.0" 'id id 'method method 'params params)))
   (unless msg
     (error 'mcp-http-request "MCP ~a got HTTP ~a (no body)" method status))
   (cond
-    [(hash-has-key? msg 'error)
-     (define err (hash-ref msg 'error))
+    [(jobj-has-key? msg 'error)
+     (define err (jobj-ref msg 'error))
      (error 'mcp-http-request
             (format "MCP ~a failed: ~a (code ~a)"
                     method
-                    (or (hash-ref err 'message #f) "unknown error")
-                    (hash-ref err 'code #f)))]
+                    (or (jobj-ref err 'message (λ () #f)) "unknown error")
+                    (jobj-ref err 'code (λ () #f))))]
     [else
-     (hash-ref msg 'result)]))
+     (jobj-ref msg 'result)]))
 
 ;; Send a JSON-RPC notification over HTTP (no response expected).
 (define (mcp-http-notify session method params)
   (define-values (status headers msg)
     (mcp-http-post session
-                   (hasheq 'jsonrpc "2.0" 'method method 'params params)))
+                   (jobj-build 'jsonrpc "2.0" 'method method 'params params)))
   (void))
 
 ;; Close an HTTP session.  There is no persistent connection to tear down
@@ -342,19 +344,19 @@
   (define id (mcp-http-next-id session))
   (define-values (status headers msg)
     (mcp-http-post session
-                   (hasheq 'jsonrpc "2.0" 'id id 'method "initialize"
-                           'params (hasheq 'protocolVersion latest-protocol-version
-                                           'capabilities (hasheq)
-                                           'clientInfo (hasheq 'name "mcp-client"
-                                                               'version "0.1.0")))))
-  (unless (and msg (hash-has-key? msg 'result))
+                   (jobj-build 'jsonrpc "2.0" 'id id 'method "initialize"
+                               'params (jobj-build 'protocolVersion latest-protocol-version
+                                                   'capabilities (jobj-build)
+                                                   'clientInfo (jobj-build 'name "mcp-client"
+                                                                           'version "0.1.0")))))
+  (unless (and msg (jobj-has-key? msg 'result))
     (error 'mcp-http-initialize "initialize failed (HTTP ~a)" status))
   (define sid (mcp-find-header headers "Mcp-Session-Id"))
   (when sid (set-mcp-http-session-session-id! session sid))
-  (define result (hash-ref msg 'result))
-  (define pv (hash-ref result 'protocolVersion #f))
+  (define result (jobj-ref msg 'result))
+  (define pv (jobj-ref result 'protocolVersion (λ () #f)))
   (when pv (set-mcp-http-session-protocol-version! session pv))
-  (mcp-notify session "notifications/initialized" (hasheq))
+  (mcp-notify session "notifications/initialized" (jobj-build))
   result)
 
 ;; ---------------------------------------------------------------------
@@ -391,24 +393,24 @@
   (cond
     [(mcp-stdio-session? session)
      (mcp-stdio-request session "initialize"
-                        (hasheq 'protocolVersion latest-protocol-version
-                                'capabilities (hasheq)
-                                'clientInfo (hasheq 'name "mcp-client"
-                                                    'version "0.1.0")))
-     (mcp-stdio-notify session "notifications/initialized" (hasheq))]
+                        (jobj-build 'protocolVersion latest-protocol-version
+                                    'capabilities (jobj-build)
+                                    'clientInfo (jobj-build 'name "mcp-client"
+                                                            'version "0.1.0")))
+     (mcp-stdio-notify session "notifications/initialized" (jobj-build))]
     [(mcp-http-session? session)
      (mcp-http-initialize session)]
     [else (error 'mcp-initialize "unknown session type: ~a" session)]))
 
 ;; List the server's tools.
 (define (mcp-list-tools session)
-  (define result (mcp-request session "tools/list" (hasheq)))
-  (hash-ref result 'tools))
+  (define result (mcp-request session "tools/list" (jobj-build)))
+  (jobj-ref result 'tools))
 
 ;; Call a server tool.
 (define (mcp-call-tool session name arguments)
   (mcp-request session "tools/call"
-               (hasheq 'name name 'arguments arguments)))
+               (jobj-build 'name name 'arguments arguments)))
 
 ;; ---------------------------------------------------------------------
 ;; Client aggregate
@@ -469,7 +471,7 @@
       (define all-tools '())
       (for ([s (in-list (filter identity ok-sessions))])
         (for ([tool (in-list (mcp-list-tools s))])
-          (define name (hash-ref tool 'name))
+          (define name (jobj-ref tool 'name))
           (when (hash-has-key? tool->session name)
             (eprintf "mcp-client: warning: tool ~a already exists; overriding.~n" name))
           (hash-set! tool->session name s)
@@ -507,25 +509,25 @@
 ;; Recursively convert an MCP input schema into an OpenAI-style schema.
 (define (convert-schema schema)
   (cond
-    [(and (hash? schema) (hash-has-key? schema 'properties))
-     (hasheq 'type "object"
-             'properties
-             (for/hash ([(k v) (in-hash (hash-ref schema 'properties))])
-               (values k (convert-schema v)))
-             'required (hash-ref schema 'required '()))]
-    [(and (hash? schema) (or (hash-has-key? schema 'oneOf)
-                             (hash-has-key? schema 'anyOf)))
-     (define key (if (hash-has-key? schema 'oneOf) 'oneOf 'anyOf))
-     (hasheq key (map convert-schema (hash-ref schema key)))]
-    [(and (hash? schema) (equal? (hash-ref schema 'type #f) "array"))
-     (hasheq 'type "array"
-             'items (convert-schema (hash-ref schema 'items)))]
+    [(and (JObj? schema) (jobj-has-key? schema 'properties))
+     (jobj-build 'type "object"
+                 'properties
+                 (JObj (map (λ (kv) (cons (car kv) (convert-schema (cdr kv))))
+                            (JObj-assoc (jobj-ref schema 'properties))))
+                 'required (jobj-ref schema 'required (λ () '())))]
+    [(and (JObj? schema) (or (jobj-has-key? schema 'oneOf)
+                             (jobj-has-key? schema 'anyOf)))
+     (define key (if (jobj-has-key? schema 'oneOf) 'oneOf 'anyOf))
+     (jobj-build key (map convert-schema (jobj-ref schema key)))]
+    [(and (JObj? schema) (equal? (jobj-ref schema 'type (λ () #f)) "array"))
+     (jobj-build 'type "array"
+                 'items (convert-schema (jobj-ref schema 'items)))]
     [else schema]))
 
 ;; Convert a raw MCP tool definition to an OpenAI-style tool.
 (define (convert-to-openai-tool tool)
-  (define desc (hash-ref tool 'description ""))
+  (define desc (jobj-ref tool 'description (λ () "")))
   (define desc* (if (equal? desc (json-null)) "" desc))
-  (hasheq 'name (hash-ref tool 'name)
-          'description desc*
-          'parameters (convert-schema (hash-ref tool 'inputSchema))))
+  (jobj-build 'name (jobj-ref tool 'name)
+              'description desc*
+              'parameters (convert-schema (jobj-ref tool 'inputSchema))))
