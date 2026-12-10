@@ -17,7 +17,7 @@
 (define (read-json-ordered in)
   (read-json* 'read-json-ordered in
               #:replace-malformed-surrogate? #f
-              #:null (json-null)
+              #:null 'null
               #:make-object  (λ (pairs) (JObj pairs))
               #:make-list    values
               #:make-key     string->symbol
@@ -47,7 +47,7 @@
     (λ (v) (raise-argument-error who "unreachable" v)))
   (define (write-scalar! v)
     (write-json* 'write-json-ordered v o
-                 #:null (json-null)
+                 #:null 'null
                  #:encode 'control
                  #:indent #f
                  #:object-rep?       (λ (v) #f)
