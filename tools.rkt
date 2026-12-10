@@ -3,6 +3,7 @@
          "private/main.rkt"
          "private/ordered-json.rkt"
          racket/system
+         racket/string
          syntax/parse/define
          racket/port)
 (provide define-tool tool->string tools->string (struct-out Tool)
@@ -43,8 +44,23 @@
                                  'required (map symbol->string (list 'Param.Required ... ...)))))
         (λ (arg)
           (define h (string->ojson arg))
-          (define Param.Name (jobj-ref h 'Param.Name Param.Def ...)) ...
-          Body ...)))])
+          (define missing (check-missing h '(Param.Required ... ...)))
+          (cond
+            [missing missing]
+            [else
+             (define Param.Name (jobj-ref h 'Param.Name Param.Def ...)) ...
+             Body ...]))))])
+
+(define (check-missing j reqs)
+  (define missings
+    (for/list ([x (in-list reqs)]
+               #:unless
+               (assq x (JObj-assoc j)))
+      x))
+  (if (null? missings)
+      #f
+      (format "missing arguments: ~a"
+              (string-join (map symbol->string missings) ", "))))
 
 (define (tool->string tool)
   (ojson->string (Tool-desc tool)))
