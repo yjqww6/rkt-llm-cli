@@ -32,4 +32,4 @@
        '())))
 
 (define (agent [tools (agent-tools)])
-  (with-system-default-prefix (λ () (use-tools tools))))
+  (with-system-default-prefix (λ () (use-tools tools #:prompt-prefix "AGENT"))))

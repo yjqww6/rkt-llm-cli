@@ -167,9 +167,9 @@
  [call/reset (-> (-> Void) Void)]
  [call/shift (-> (-> (-> Void) Void) (Values))])
 
-(define (use-tools #:auto [auto? #t] #:manual [manual #f] [tools : (Listof Tool)])
+(define (use-tools #:auto [auto? #t] #:manual [manual #f] #:prompt-prefix [prefix : (Option String) "TOOL"] [tools : (Listof Tool)])
   (parameterize ([current-tools tools]
-                 [current-repl-prompt (make-prefix-repl-prompt "TOOL")])
+                 [current-repl-prompt (if prefix (make-prefix-repl-prompt prefix) (current-repl-prompt))])
     (call/reset
      (λ ()
        (when manual
