@@ -21,7 +21,7 @@
        =>
        (λ (tool)
          ((Tool-callback tool) (fix-arguments tool arg)))]
-      [else (error 'default-tool-callback "~a not found" name)]))
+      [else (format "~a not found" name)]))
   (define tool-resps : (Listof MessageContent)
     (for/list ([tc (in-list tcs)])
       (match-define (ToolCall name arguments _) tc)
