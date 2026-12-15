@@ -20,7 +20,8 @@
          racket/string
          json
          rkt-llm-cli
-         framework)
+         framework
+         (file "markdown-view/markdown-view.rkt"))
 
 (provide edit-history input-history)
 
@@ -466,12 +467,23 @@
       (button "Duplicate" (λ () (copy-tc! d)))
       (button "Delete" (λ () (delete-tc! d))))))
 
+  (define (show-content-markdown!)
+    (define e (obs-peek @idx-entry))
+    (when e
+      (define ed (get-text! (Msg-content (car e)) (cdr e) 'content))
+      (define c (get-content ed))
+      (show-markdown (if (string? c) c (string-join (filter string? c))))))
+
   (define (content-view)
-    (editor-canvas
-     (obs-map @idx-entry
-              (λ (e) (if e
-                         (get-text! (Msg-content (car e)) (cdr e) 'content)
-                         #f)))))
+    (vpanel
+     (editor-canvas
+      (obs-map @idx-entry
+               (λ (e) (if e
+                          (get-text! (Msg-content (car e)) (cdr e) 'content)
+                          #f))))
+     (hpanel
+      #:stretch '(#t #f)
+      (button "Show Markdown" show-content-markdown!))))
 
   ;; current tool-call-id of a tool message, kept in an obs so that it can be
   ;; edited with a plain text field
