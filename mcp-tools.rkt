@@ -4,25 +4,29 @@
          "private/main.rkt"
          "private/ordered-json.rkt"
          (submod "private/types.rkt" ext)
-         racket/match)
+         racket/match
+         net/base64)
 (provide mymcp-tools current-mcp-client load-mcp-config)
 
 (define current-mcp-client (make-parameter #f))
 
-(define (mymcp-list-tools)
-  (mcp-client-get-tools (current-mcp-client)))
+(define (mymcp-list-tools [client (current-mcp-client)])
+  (mcp-client-get-tools client))
 
-(define (mymcp-tool-call name)
+(define (mymcp-tool-call name [client (current-mcp-client)])
   (λ (arguments)
-    (define j (mcp-client-call-tool (current-mcp-client) name (string->ojson arguments)))
-    (jobj-ref (car (jobj-ref j 'content)) 'text)))
+    (define j (mcp-client-call-tool client name (string->ojson arguments)))
+    (for/list ([content (in-list (jobj-ref j 'content))])
+      (match content
+        [(jobj* ['type "text"] ['text text]) text]
+        [(jobj* ['type "image"] ['data data]) (Image (base64-decode (string->bytes/latin-1 data)))]))))
 
-(define (mymcp-tools)
-  (define tools (mymcp-list-tools))
+(define (mymcp-tools [client (current-mcp-client)])
+  (define tools (mymcp-list-tools client))
   (for/list ([t (in-list tools)])
     (Tool (jobj-ref t 'name)
           (jobj-build 'type "function" 'function t)
-          (mymcp-tool-call (jobj-ref t 'name)))))
+          (mymcp-tool-call (jobj-ref t 'name) client))))
 
 (define (load-mcp-config path)
   (call-with-input-file path
