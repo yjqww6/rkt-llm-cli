@@ -252,12 +252,36 @@
 
 (define table-font-cache (make-hash))
 (define table-text-face (make-parameter #f))
-(define (table-font size bold?)
-  (define fam (or (table-text-face) (dc-family measure-dc)))
-  (define key (list fam size bold?))
+(define (table-font size bold? [italic? #f] [mono? #f])
+  (define fam (if mono? 'modern (or (table-text-face) (dc-family measure-dc))))
+  (define face (cond [(and bold? italic?) 'bold-italic]
+                     [(or bold? italic?) (if bold? 'bold 'italic)]
+                     [else 'normal]))
+  (define key (list fam size bold? italic? mono?))
   (cache-ref table-font-cache
              key
-             (λ () (make-object font% size fam 'roman 'normal (if bold? 'bold 'normal)))))
+             (λ () (safe-table-font size fam face))))
+
+(define (safe-table-font size fam face)
+  (define weight (if (memq face '(bold bold-italic)) 'bold 'normal))
+  (let try ([ats (list (list 'roman weight) (list 'normal weight)
+                       (list 'roman 'normal) (list 'normal 'normal))])
+    (define a (car ats))
+    (if (null? (cdr ats))
+        (make-object font% size fam (car a) (cadr a))
+        (with-handlers ([exn:fail? (λ (e) (try (cdr ats)))])
+          (make-object font% size fam (car a) (cadr a))))))
+
+(define table-code-bg (make-object color% 240 240 240))
+(define table-link-color (make-object color% 65 105 225))
+
+(define (part-style kind header?)
+  (case kind
+    [(bold) (values #t #f #f)]
+    [(italic) (values #f #t #f)]
+    [(bi) (values #t #t #f)]
+    [(code) (values #f #f #t)]
+    [else (values header? #f #f)]))
 
 (define (str-index-of s sub [start 0])
   (define m (string-length sub))
@@ -328,24 +352,18 @@
     [(cons 'math box)
      (define ink (tbox-ink-extent* box))
      (cons (tbox-w box) (cons (car ink) (cdr ink)))]
-    [(cons 'bold s)
-     #:when (string=? s "")
+    [(cons kind s)
+     #:when (and (not (eq? kind 'math)) (string=? s ""))
      (cons 0 (cons 0 0))]
-    [(cons 'bold s)
-     (define f (table-font fsize #t))
+    [(cons kind s)
+     (define-values (b i m) (part-style kind bold?))
+     (define f (table-font fsize b i m))
      (define-values (w la ld _) (text-extent s f))
-     (cons w (cons la ld))]
-    [(cons 'text s)
-     (cond
-       [(string=? s "") (cons 0 (cons 0 0))]
-       [else
-        (define f (table-font fsize bold?))
-        (define-values (w la ld _) (text-extent s f))
-        (cons w (cons la ld))])]))
+     (cons w (cons la ld))]))
 
 (define table-snip%
   (class* snip% ()
-    (init-field [rows '()] [aligns '(l)] [fsize 16])
+    (init-field [rows '()] [aligns '(l)] [fsize 16] [cell-parser parse-cell-parts])
     (super-new)
 
     (define st (let ([sl (make-object style-list%)])
@@ -364,7 +382,7 @@
     (define cell-metrics
       (for/list ([r (in-list rows)] [ri (in-naturals)])
         (for/list ([cell (in-list r)])
-          (define parts (parse-cell-parts cell fsize))
+          (define parts (cell-parser cell fsize))
           (define ms (map (lambda (p) (part-metrics p fsize (= ri 0))) parts))
           (define w (for/sum ([m (in-list ms)]) (car m)))
           (define asc (for/fold ([a 0]) ([m (in-list ms)]) (max a (car (cdr m)))))
@@ -391,6 +409,7 @@
         (if (null? ws) (reverse acc)
             (loop (cdr ws) (cons x acc) (+ x (car ws))))))
 
+
     (define grid-color (make-object color% 190 190 190))
     (define head-bg (make-object color% 244 244 244))
 
@@ -412,11 +431,20 @@
                 [(string=? data "")
                  (loop (cdr ps) x)]
                 [else
-                 (define f (table-font fsize (or header? (eq? kind 'bold))))
+                 (define-values (b i m) (part-style kind header?))
+                 (define f (table-font fsize b i m))
                  (define-values (tw la ld _) (text-extent data f))
                  (send dc set-font f)
-                 (send dc set-text-foreground "black")
+                 (send dc set-text-foreground (if (eq? kind 'link) table-link-color "black"))
+                 (when (eq? kind 'code)
+                   (send dc set-brush table-code-bg 'solid)
+                   (send dc set-pen table-code-bg 1 'transparent)
+                   (send dc draw-rectangle (- x 2) (- baseline la 1) (+ tw 4) (+ la ld 2)))
                  (send dc draw-text data x (- baseline la))
+                 (when (eq? kind 'strike)
+                   (define ly (- baseline (* la 0.45)))
+                   (send dc set-pen "black" 1 'solid)
+                   (send dc draw-line x ly (+ x tw) ly))
                  (loop (cdr ps) (+ x tw))]))))
 
     (define (draw-cell! dc x rm j ry header?)
@@ -452,6 +480,7 @@
       (for ([cx (in-list (cdr colx))])
         (send dc draw-line (+ x cx) y (+ x cx) (+ y H)))
       (send dc draw-rectangle x y W H))))
+
 
 (define cjk-wordbreak-map%
   (class editor-wordbreak-map%

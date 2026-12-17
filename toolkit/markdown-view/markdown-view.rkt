@@ -605,6 +605,53 @@
               (list (list (seg-text (string c) #f #f #f #f)) (rest-after m))))]
     [else (list 'rest s)]))
 
+(define (md-cell-style-kind bold? italic? code? strike?)
+  (cond [code? 'code]
+        [strike? 'strike]
+        [(and bold? italic?) 'bi]
+        [bold? 'bold]
+        [italic? 'italic]
+        [else 'text]))
+
+(define (md-cell-parts s fsize)
+  (let loop ([segs (parse-inline-segments s)] [acc '()])
+    (cond
+      [(null? segs) (reverse acc)]
+      [else
+       (match (car segs)
+         [(seg-text txt b i c k)
+          (loop (cdr segs)
+                (if (string=? txt "")
+                    acc
+                    (cons (cons (md-cell-style-kind b i c k) txt) acc)))]
+         [(seg-math tex)
+          (loop (cdr segs) (cons (cons 'math (math-tbox tex fsize)) acc))]
+         [(seg-link body url parts)
+          (for/fold ([acc acc]) ([p (in-list (md-link-parts parts fsize))])
+            (cons p acc))]
+         [(seg-image alt url)
+          (loop (cdr segs) (cons (cons 'link (format "[图: ~a]" alt)) acc))]
+         [_ (loop (cdr segs) acc)])])))
+
+(define (md-link-parts segs fsize)
+  (let loop ([segs segs] [acc '()])
+    (cond
+      [(null? segs) (reverse acc)]
+      [else
+       (match (car segs)
+         [(seg-text txt b i c k)
+          (loop (cdr segs)
+                (if (string=? txt "")
+                    acc
+                    (cons (cons (if (and (not b) (not i) (not c) (not k))
+                                    'link
+                                    (md-cell-style-kind b i c k))
+                                txt)
+                          acc)))]
+         [(seg-math tex)
+          (loop (cdr segs) (cons (cons 'math (math-tbox tex fsize)) acc))]
+         [_ (loop (cdr segs) acc)])])))
+
 (define body-size 16)
 (define code-size 15)
 (define math-size 19)
@@ -819,11 +866,10 @@
          (send t insert "\n"))]
       [(blk-table aligns rows)
        (with-handlers ([exn:fail? (lambda (e)
-
                                     (for ([r (in-list rows)])
                                       (emit-styled t (string-join r " | ") body-d ops)
                                       (send t insert "\n")))])
-         (send t insert (make-object table-snip% rows aligns bsize))
+         (send t insert (make-object table-snip% rows aligns bsize md-cell-parts))
          (send t insert "\n"))]
       [(blk-hr)
        (if line-width
@@ -967,6 +1013,7 @@
            match-heading
            hr-line?
            md-space?
+           md-cell-parts
            block-start?
            table-line?
            table-sep-line?
