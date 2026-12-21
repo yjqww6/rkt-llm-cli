@@ -5,21 +5,25 @@
          "private/ordered-json.rkt"
          (submod "private/types.rkt" ext)
          racket/match
+         racket/exn
          net/base64)
-(provide mymcp-tools current-mcp-client load-mcp-config)
+(provide mymcp-tools current-mcp-client load-mcp-config current-raise-on-mcp-fail)
 
 (define current-mcp-client (make-parameter #f))
 
 (define (mymcp-list-tools [client (current-mcp-client)])
   (mcp-client-get-tools client))
 
+(define current-raise-on-mcp-fail (make-parameter #f))
+
 (define (mymcp-tool-call name [client (current-mcp-client)])
   (λ (arguments)
-    (define j (mcp-client-call-tool client name (string->ojson arguments)))
-    (for/list ([content (in-list (jobj-ref j 'content))])
-      (match content
-        [(jobj* ['type "text"] ['text text]) text]
-        [(jobj* ['type "image"] ['data data]) (Image (base64-decode (string->bytes/latin-1 data)))]))))
+    (with-handlers ([exn:fail? (if (current-raise-on-mcp-fail) raise exn->string)])
+      (define j (mcp-client-call-tool client name (string->ojson arguments)))
+      (for/list ([content (in-list (jobj-ref j 'content))])
+        (match content
+          [(jobj* ['type "text"] ['text text]) text]
+          [(jobj* ['type "image"] ['data data]) (Image (base64-decode (string->bytes/latin-1 data)))])))))
 
 (define (mymcp-tools [client (current-mcp-client)])
   (define tools (mymcp-list-tools client))
