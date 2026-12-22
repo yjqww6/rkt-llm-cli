@@ -174,24 +174,28 @@
       [_ (void)])
     (match delta
       [(jobj* ['tool_calls
-               (list (jobj* ['index index #:default 0]
-                            ['id id #:default ""]
-                            ['function
-                             (jobj* ['name (? string? name) #:default ""]
-                                    ['arguments (? string? arguments) #:default ""])]))])
-       ((inst hash-update! Integer (Option ToolCall))
-        streaming-tools (if (exact-integer? index) index 0)
-        (λ ([tc : (Option ToolCall)])
-          (merge-streaming-tools tc (ToolCall name arguments (if (string? id) id ""))))
-        (λ () #f))]
+               (list tool-calls ...)])
+       (for ([tool-call (in-list tool-calls)])
+         (match tool-call
+           [(jobj* ['index index #:default 0]
+                   ['id id #:default ""]
+                   ['function
+                    (jobj* ['name (? string? name) #:default ""]
+                           ['arguments (? string? arguments) #:default ""])])
+            ((inst hash-update! Integer (Option ToolCall))
+             streaming-tools (if (exact-integer? index) index 0)
+             (λ ([tc : (Option ToolCall)])
+               (merge-streaming-tools tc (ToolCall name arguments (if (string? id) id ""))))
+             (λ () #f))]))]
       [_ (void)])
     (void))
   (define (build-msg)
     (with-meta
         (Msg "assistant" (get-output-string whole-content)
-             (for/list ([tc (in-hash-values streaming-tools)]
-                        #:when tc)
-               tc)
+             (for/list ([k (in-list (sort (hash-keys streaming-tools) <))]
+                        #:do [(define v (hash-ref streaming-tools k))]
+                        #:when v)
+               v)
              #f
              (let ([s (get-output-string reasoning-content)])
                (if (non-empty-string? s) s #f)))

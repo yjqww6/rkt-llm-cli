@@ -12,7 +12,7 @@
   (with-handlers ([exn:fail? (λ (e) (exn->string e))])
     (call-with-input-file path
       (λ (p)
-        (for ([line (in-lines p)]
+        (for ([line (in-lines p 'linefeed)]
               [num (in-naturals 1)]
               #:when (>= num start_line)
               #:break (and end_line (> num end_line)))
