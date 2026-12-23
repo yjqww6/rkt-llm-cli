@@ -125,6 +125,7 @@
   ((current-repl-run-message) 'continue))
 
 (define-runtime-path COMPACT "COMPACT.txt")
+(define-runtime-path OUTLINE "OUTLINE.txt")
 
 (define-msg-meta-table compacted-history : History)
 
@@ -139,23 +140,28 @@
          [else compacted])]
       [else compacted])))
 
-(: compact-context (->* () (Nonnegative-Integer) Void))
-(define (compact-context [retry 2])
+(define (compact-context)
   (call/color 'red (λ () (displayln "COMPACTING...")))
   (define old-history (current-history))
-  (chat (User #f (make-user (file->string COMPACT))))
-  (match-define (struct* Msg ([role "assistant"] [content (? string? compacted)] [tool-calls tcs])) (last (current-history)))
-  (cond
-    [(or (not (null? tcs)) (< (string-length compacted) 64))
-     (unless (> retry 0)
-       (error 'compact-context "failed"))
-     (current-history old-history)
-     (compact-context (sub1 retry))]
-    [else
-     (define new-history (make-user (list "```\n" compacted "\n...\nContinue")))
-     (hash-set! compacted-history new-history (current-history))
-     (clear)
-     (current-history (list new-history))]))
+  (define (call [template : String]) : String
+    (let loop ([retry 3])
+      (cond
+        [(> retry 0)
+         (chat (User #f (make-user template)))
+         (match-define (struct* Msg ([role "assistant"] [content (? string? resp)] [tool-calls tcs])) (last (current-history)))
+         (current-history old-history)
+         (cond
+           [(or (not (null? tcs)) (< (string-length resp) 64))
+            (loop (- retry 1))]
+           [else resp])]
+        [else
+         (current-history old-history)
+         (error 'compact-context "failed")])))
+  (define summary (call (file->string COMPACT)))
+  (define outline (call (file->string OUTLINE)))
+  (define new-history (make-user (list "OUTLINE\n```\n" outline "\n```\n\nSUMMARY\n```\n" summary "\n```\nContinue")))
+  (hash-set! compacted-history new-history old-history)
+  (current-history (list new-history)))
 
 (define (export-history [f : Path-String] [include-compacted : Boolean #f])
   (local-require "private/oai-compat.rkt"

@@ -1,0 +1,17 @@
+You are a conversation outliner. Generate an outline of this conversation.
+For each message from this conversation:
+* User: original user instructions only, replace pasted texts with `[PASTED CONTENT]`.
+* Assistant: include a short description of thoughts, response and tool calls in one line.
+* Tool Response: include a short description of response in one line for each tool.
+
+If there is any outline from previous conversation, prepend it.
+Respond with the outline only, without any other markers.
+
+Example Outline:
+1. User: What time is it now?
+
+2. Assistant: Execute bash command to get time
+
+3. Tool: Output current time
+
+4. Assistant: Respond current time to user
