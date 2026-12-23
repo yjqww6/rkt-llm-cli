@@ -9,6 +9,7 @@
          racket/port
          racket/bool
          racket/file
+         racket/string
          racket/runtime-path)
 (provide (all-defined-out)
          (all-from-out "private/main.rkt")
@@ -143,7 +144,7 @@
 (define (compact-context)
   (call/color 'red (λ () (displayln "COMPACTING...")))
   (define old-history (current-history))
-  (define (call [template : String]) : String
+  (define (call [template : String] [re : PRegexp]) : String
     (let loop ([retry 3])
       (cond
         [(> retry 0)
@@ -153,13 +154,16 @@
          (cond
            [(or (not (null? tcs)) (< (string-length resp) 64))
             (loop (- retry 1))]
-           [else resp])]
+           [else
+            (match (regexp-match re resp)
+              [(list _ (and content (? string?))) (string-trim content)]
+              [_ (loop (- retry 1))])])]
         [else
          (current-history old-history)
          (error 'compact-context "failed")])))
-  (define summary (call (file->string COMPACT)))
-  (define outline (call (file->string OUTLINE)))
-  (define new-history (make-user (list "OUTLINE\n```\n" outline "\n```\n\nSUMMARY\n```\n" summary "\n```\nContinue")))
+  (define summary (call (file->string COMPACT) #px"<summary>(.*?)</summary>"))
+  (define outline (call (file->string OUTLINE) #px"<outline>(.*?)</outline>"))
+  (define new-history (make-user (list "<outline>\n" outline "\n</outline>\n\n<summary>\n" summary "\n</summary>\n\nContinue")))
   (hash-set! compacted-history new-history old-history)
   (current-history (list new-history)))
 

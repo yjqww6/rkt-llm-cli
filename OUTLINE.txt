@@ -5,9 +5,10 @@ For each message from this conversation:
 * Tool Response: include a short description of response in one line for each tool.
 
 If there is any outline from previous conversation, prepend it.
-Respond with the outline only, without any other markers.
+Wrap the entire outline in an <outline>...</outline> tag, and respond with nothing else outside the tag.
 
 Example Outline:
+<outline>
 1. User: What time is it now?
 
 2. Assistant: Execute bash command to get time
@@ -15,3 +16,4 @@ Example Outline:
 3. Tool: Output current time
 
 4. Assistant: Respond current time to user
+</outline>

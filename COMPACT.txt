@@ -13,7 +13,10 @@ Compression rules:
 - If information is unclear, mark it as ambiguous instead of guessing.
 
 Output format:
+Wrap the entire summary in a <summary>...</summary> tag, and respond with nothing else outside the tag.
 
+Example Summary:
+<summary>
 1. Goal / Current Task
 - The user’s main objective and current focus.
 
@@ -41,5 +44,6 @@ Output format:
 
 7. Next Step
 - The most reasonable next action based on the compressed context.
+</summary>
 
 Keep the summary concise but complete. Prioritize reasoning continuity over prose quality.
