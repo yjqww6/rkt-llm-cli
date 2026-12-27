@@ -192,7 +192,9 @@
        (λ (p)
          (forward p in)
          (regexp-match? multi-input-paste-end in))]
-      [else #t]))
+      [else
+       ;maybe pending lines
+       (not (byte-ready? (current-input-port)))]))
 
   (when (terminal-port? (current-input-port))
     (expeditor-configure)
