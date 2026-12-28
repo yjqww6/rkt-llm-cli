@@ -119,6 +119,31 @@
        (call/color 'gray f #:reset? #f #:newline? #f)]
       [else (f)])))
 
+(define (gray-dot-streaming) : Streaming
+  (define last-type : (Option StreamingType) #f)
+  (define char-count 0)
+  (λ (s type)
+    (when (and last-type (not (eq? type last-type)))
+      (newline))
+    (set! last-type type)
+
+    (cond
+      [(eq? type 'think)
+       (define total (+ char-count (string-length s)))
+       (define-values (new-dots new-char-count) (quotient/remainder total 80))
+       (set! char-count new-char-count)
+
+       (when (> new-dots 0)
+         (call/color 'gray
+                     (λ () (write-string (make-string new-dots #\.)) (void))
+                     #:reset? #f
+                     #:newline? #f)
+         (flush-output))]
+      [else
+       (when (> (string-length s) 0)
+         (display s)
+         (flush-output))])))
+
 (define (make-check-streaming [check : (-> Char Boolean)]
                               [up : (-> String StreamingType Void)]
                               #:include? [include? #f]) : (-> String StreamingType Void)
@@ -146,7 +171,7 @@
     (base-streaming)
     #:include? #t)))
 
-(define current-streaming (make-parameter gray-cot-streaming))
+(define current-streaming (make-parameter gray-dot-streaming))
 
 (define (check-current-total-tokens)
   (hash-ref total-tokens (last (current-history)) (λ () #f)))
