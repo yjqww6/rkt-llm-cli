@@ -34,16 +34,17 @@
   #:desc "edit a file using exact text replacement. old must be unique in the file."
   (with-handlers ([exn:fail? (λ (e) (exn->string e))])
     (define input (file->string path))
+    (when (string=? old "")
+      (error 'edit_file "old text must not be empty"))
     (define pat (regexp-quote old))
-    (match (regexp-match-positions pat input)
+    (match (regexp-match-positions* pat input)
+      ['()
+       "old text not found"]
       [(list (cons start end))
        (define new-file (string-append (substring input 0 start) new (substring input end)))
        (display-to-file new-file path #:exists 'truncate/replace)
        "Done"]
-      [#f
-       "old text not found"]
-      [_
-       "multiple occurences of old text"])))
+      [_ "multiple occurences of old text"])))
 
 (define-tool (read_image [path : string #:desc "Path to the image file"])
   #:desc "Read the content of an image. Only supports PNG, JPEG, and BMP formats."

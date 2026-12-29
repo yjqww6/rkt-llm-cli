@@ -174,7 +174,7 @@
     (cond [(not include-compacted) (current-history)]
           [else
            (define c (lookup-compacted))
-           (apply append (reverse (cons (current-history) c)))]))
+           (apply append (append c (list (current-history))))]))
   (call-with-output-file f
     (λ ([p : Output-Port])
       (for ([m (in-list h)])

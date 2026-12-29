@@ -352,6 +352,12 @@
         (show-error-bubble! st error-message))
       (restore-history! st current error-message)))
 
+(define (shutdown-chat-custodian! st)
+  (define cust (gui-state-chat-custodian st))
+  (set-gui-state-chat-custodian! st #f)
+  (when cust
+    (custodian-shutdown-all cust)))
+
 (define (handle-turn-end! st gen result)
   (define turn-gen (gui-state-turn-gen st))
   (define valid?
@@ -365,7 +371,7 @@
     (abort-stream! st)
     (set-gui-state-busy?! st #f)
     (set-gui-state-chat-thread! st #f)
-    (set-gui-state-chat-custodian! st #f)
+    (shutdown-chat-custodian! st)
     (set-gui-state-turn-gen! st #f)
     (set-history-actions-enabled! st #t)
     (define p (gui-state-pending-send st))

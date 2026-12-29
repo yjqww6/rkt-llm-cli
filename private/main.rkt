@@ -17,22 +17,35 @@
              [tool-call-id : (Option String)]
              [reasoning-content : (Option String)]) #:prefab)
 
+(define msg-meta-propagator : (Boxof (Listof (-> Msg Msg Void))) (box '()))
+(define (propagate-meta! [from : Msg] [to : Msg])
+  (for ([p (in-list (unbox msg-meta-propagator))])
+    (p from to)))
+
 (define (merge-message [a : Msg] [b : Msg])
   (match* (a b)
     [((Msg role-a content-a tc-a id-a r-a) (Msg role-b content-b tc-b id-b r-b))
-     (Msg role-a
-          (if (string? content-a)
-              (if (string? content-b)
-                  (if (string-prefix? content-b content-a) content-b (string-append content-a content-b))
-                  (cons content-a content-b))
-              (if (string? content-b) (append content-a (list content-b)) (append content-a content-b)))
-          (append tc-a tc-b)
-          (or id-a id-b)
-          (cond
-            [(not r-a) r-b]
-            [(not r-b) r-a]
-            [(string-prefix? r-b r-a) r-b]
-            [else (string-append r-a r-b)]))]))
+     (define merged
+       (Msg role-a
+            (if (string? content-a)
+                (if (string? content-b)
+                    (if (string-prefix? content-b content-a)
+                        content-b
+                        (string-append content-a content-b))
+                    (cons content-a content-b))
+                (if (string? content-b)
+                    (append content-a (list content-b))
+                    (append content-a content-b)))
+            (append tc-a tc-b)
+            (or id-a id-b)
+            (cond
+              [(not r-a) r-b]
+              [(not r-b) r-a]
+              [(string-prefix? r-b r-a) r-b]
+              [else (string-append r-a r-b)])))
+     (propagate-meta! a merged)
+     (propagate-meta! b merged)
+     merged]))
 
 (define (make-user [prompt : MessageContent])
   (Msg "user" prompt '() #f #f))
@@ -217,11 +230,6 @@
     [else (thunk)])
   (when newline?
     (newline output)))
-
-(define msg-meta-propagator : (Boxof (Listof (-> Msg Msg Void))) (box '()))
-(define (propagate-meta! [from : Msg] [to : Msg])
-  (for ([p (in-list (unbox msg-meta-propagator))])
-    (p from to)))
 
 (define #:forall (a) (with-meta [msg : Msg] [table : (Weak-HashTable Msg a)] [value : (Option a)])
   (when value

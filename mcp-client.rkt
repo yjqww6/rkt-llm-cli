@@ -444,42 +444,52 @@
 ;; dedicated custodian, so `close-mcp-client` can reclaim them in one shot.
 (define (make-mcp-client server-configs)
   (define client-custodian (make-custodian))
-  (define-values (sessions tool->session all-tools)
-    (parameterize ([current-custodian client-custodian]
-                   [current-subprocess-custodian-mode 'kill])
-      (define sessions
-        (for/list ([cfg (in-list server-configs)])
-          (with-handlers ([exn:fail?
-                           (lambda (e)
-                             (eprintf "mcp-client: skipping server ~a: ~a~n"
-                                      (mcp-config-label cfg)
-                                      (exn-message e))
-                             #f)])
-            (start-mcp-session cfg))))
-      (define live (filter identity sessions))
-      (define ok-sessions
-        (for/list ([s (in-list live)])
-          (with-handlers ([exn:fail?
-                           (lambda (e)
-                             (eprintf "mcp-client: skipping session after initialize: ~a~n"
-                                      (exn-message e))
-                             (close-mcp-session s)
-                             #f)])
-            (mcp-initialize s)
-            s)))
-      (define tool->session (make-hash))
-      (define all-tools '())
-      (for ([s (in-list (filter identity ok-sessions))])
-        (for ([tool (in-list (mcp-list-tools s))])
-          (define name (jobj-ref tool 'name))
-          (when (hash-has-key? tool->session name)
-            (eprintf "mcp-client: warning: tool ~a already exists; overriding.~n" name))
-          (hash-set! tool->session name s)
-          (set! all-tools (cons tool all-tools))))
-      (values (filter identity ok-sessions) tool->session (reverse all-tools))))
-  (mcp-client sessions tool->session
-              (map convert-to-openai-tool all-tools)
-              client-custodian))
+  (define succeeded? #f)
+  (dynamic-wind
+   void
+   (lambda ()
+     (define-values (sessions tool->session all-tools)
+       (parameterize ([current-custodian client-custodian]
+                      [current-subprocess-custodian-mode 'kill])
+         (define sessions
+           (for/list ([cfg (in-list server-configs)])
+             (with-handlers ([exn:fail?
+                              (lambda (e)
+                                (eprintf "mcp-client: skipping server ~a: ~a~n"
+                                         (mcp-config-label cfg)
+                                         (exn-message e))
+                                #f)])
+               (start-mcp-session cfg))))
+         (define live (filter identity sessions))
+         (define ok-sessions
+           (for/list ([s (in-list live)])
+             (with-handlers ([exn:fail?
+                              (lambda (e)
+                                (eprintf "mcp-client: skipping session after initialize: ~a~n"
+                                         (exn-message e))
+                                (close-mcp-session s)
+                                #f)])
+               (mcp-initialize s)
+               s)))
+         (define tool->session (make-hash))
+         (define all-tools '())
+         (for ([s (in-list (filter identity ok-sessions))])
+           (for ([tool (in-list (mcp-list-tools s))])
+             (define name (jobj-ref tool 'name))
+             (when (hash-has-key? tool->session name)
+               (eprintf "mcp-client: warning: tool ~a already exists; overriding.~n" name))
+             (hash-set! tool->session name s)
+             (set! all-tools (cons tool all-tools))))
+         (values (filter identity ok-sessions) tool->session (reverse all-tools))))
+     (define client
+       (mcp-client sessions tool->session
+                   (map convert-to-openai-tool all-tools)
+                   client-custodian))
+     (set! succeeded? #t)
+     client)
+   (lambda ()
+     (unless succeeded?
+       (custodian-shutdown-all client-custodian)))))
 
 ;; Function interface replacing `GET /tools`.
 (define (mcp-client-get-tools client)
