@@ -1,7 +1,7 @@
 #lang info
 (define collection "rkt-llm-cli")
 (define deps '("base" "typed-racket-lib" "expeditor-lib"))
-(define build-deps '())
+(define build-deps '("rackunit-lib"))
 (define compile-omit-paths '("toolkit"))
 (define test-omit-paths '("toolkit"))
 (define pkg-desc "Description Here")
