@@ -400,7 +400,7 @@
 (provide call-with-async-subagents)
 
 (define-tool (subagent_progress [message : string #:desc "progress note to record"])
-  #:desc "Record a progress note that the parent agent can query."
+  #:desc "Record a progress note that the parent agent can query. Subagents must call this tool promptly to report progress and significant findings while running."
   (async-subagent-progress-json message))
 
 (define-tool (async_subagent [id : string #:desc "unique task id"]
