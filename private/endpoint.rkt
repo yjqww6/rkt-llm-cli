@@ -30,41 +30,24 @@
                                          [(eq? type 'oai-response) "responses"]))
                         model))
 
-(define request-semaphore-box : (Boxof (Option Semaphore)) (box #f))
-
-(define (set-max-concurrent-requests! [limit : (Option Positive-Integer)])
-  : Void
-  (set-box! request-semaphore-box (if limit (make-semaphore limit) #f)))
-
-(define (with-request-concurrency [chatter : Chatter]) : Chatter
-  (λ (h s o)
-    (define semaphore (unbox request-semaphore-box))
-    (if semaphore
-        (call-with-semaphore semaphore (λ () (chatter h s o)))
-        (chatter h s o))))
-
-(define (make-default-chatter [chatter : Chatter]) : Chatter
-  (with-request-concurrency chatter))
-
 (define (use-endpoint #:type [type : BackendType 'oai-chat]
                       #:host [host : String "localhost"] #:port [port : (Option Exact-Nonnegative-Integer) #f]
                       #:tpl [tpl : (Option String) #f] #:prefix [prefix : (Option String) #f]
                       #:model [model : String "default_model"])
-  (define selected-chatter : Chatter
-    (cond
-      [(eq? type 'oai-response) response:chat]
-      [(eq? type 'oai-chat) oai:chat]
-      [(eq? type 'oai-completion)
-       (make-chat-by-template
-        (λ (h s o) (oai:completion h s o))
-        (chat-template (or tpl "chatml")))]))
-  (define default-chatter (make-default-chatter selected-chatter))
   (default-chatter-options (endpoint #:type type #:host host #:port port #:prefix prefix #:model model))
-  (current-chatter default-chatter)
-  (current-interactive-chatter
-   (make-default-interactive-chatter
-    (λ (h s o) ((current-chatter) h s o))
-    default-chatter-options)))
+  (cond
+    [(eq? type 'oai-response)
+     (current-chatter response:chat)
+     (current-interactive-chatter
+      (make-default-interactive-chatter (λ (h s o) ((current-chatter) h s o)) default-chatter-options))]
+    [(eq? type 'oai-chat)
+     (current-chatter oai:chat)
+     (current-interactive-chatter
+      (make-default-interactive-chatter (λ (h s o) ((current-chatter) h s o)) default-chatter-options))]
+    [(eq? type 'oai-completion)
+     (current-chatter (make-chat-by-template (λ (h s o) (oai:completion h s o)) (chat-template (or tpl "chatml"))))
+     (current-interactive-chatter
+      (make-default-interactive-chatter (λ (h s o) ((current-chatter) h s o)) default-chatter-options))]))
 
 (define current-messages-preprocessors (make-parameter (ann '() (Listof (-> History History)))))
 (define (with-messages-preprocessor [chatter : Chatter]) : Chatter
