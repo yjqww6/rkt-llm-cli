@@ -12,7 +12,9 @@
            async-subagent-progress-json
            async-subagent-launch
            async-subagent-wait-tool
-           async-subagent-cancel-tool)
+           async-subagent-cancel-tool
+           inspect-subagent
+           (struct-out AsyncSubagentProgressEntry))
 
   (define-type AsyncSubagentStatus (U 'running 'succeeded 'failed 'cancelled))
   (define-type WaitMode (U 'when_all 'when_any))
@@ -36,7 +38,8 @@
      [error : (Option String)]
      [done : Semaphore]
      [progress : (Listof AsyncSubagentProgressEntry)]
-     [progress-next : Integer])
+     [progress-next : Integer]
+     [history : History])
     #:mutable #:transparent)
 
   (struct AsyncSubagentRegistry
@@ -44,7 +47,8 @@
      [lock : Semaphore]
      [closed? : Boolean]
      [hook : AsyncSubagentHook]
-     [original-tools : (Listof Tool)])
+     [original-tools : (Listof Tool)]
+     [max-running : (Option Natural)])
     #:mutable #:transparent)
 
   (define current-async-subagent-registry
@@ -71,6 +75,13 @@
        (set-AsyncSubagentTask-progress-next! task (add1 seq))
        entry)))
 
+  (define (snapshot-async-subagent-history! [task : AsyncSubagentTask] [history : History]) : Void
+    (call-with-semaphore
+     (AsyncSubagentTask-lock task)
+     (λ ()
+       (set-AsyncSubagentTask-history! task (append history '()))))
+    (void))
+
   (define (find-async-subagent [id : String] #:registry [registry : (Option AsyncSubagentRegistry) (current-async-subagent-registry)])
     (and registry
         (call-with-semaphore
@@ -82,6 +93,30 @@
     (when (hash-has-key? (AsyncSubagentRegistry-tasks registry) id)
       (error 'register-async-subagent-task! "duplicate async subagent id: ~a" id))
     (hash-set! (AsyncSubagentRegistry-tasks registry) id task))
+
+  (struct exn:fail:async-subagent-limit exn:fail ()
+    #:transparent)
+
+  ;; The registry lock is held by the caller. Task completion never acquires
+  ;; the registry lock, so this lock ordering cannot deadlock.
+  (define (running-async-subagent-count-locked [registry : AsyncSubagentRegistry]) : Natural
+    (for/fold ([count : Natural 0])
+              ([task (in-list (hash-values (AsyncSubagentRegistry-tasks registry)))])
+      (if (call-with-semaphore
+           (AsyncSubagentTask-lock task)
+           (λ () (eq? (AsyncSubagentTask-status task) 'running)))
+          (add1 count)
+          count)))
+
+  (define (check-async-subagent-capacity! [registry : AsyncSubagentRegistry]) : Void
+    (define max-running (AsyncSubagentRegistry-max-running registry))
+    (when (and max-running
+               (>= (running-async-subagent-count-locked registry) max-running))
+      (raise
+       (exn:fail:async-subagent-limit
+        (format "maximum number of running async subagents reached (running limit: ~a)"
+                max-running)
+        (current-continuation-marks)))))
 
   (define (finish-async-subagent-task! [task : AsyncSubagentTask] [status : AsyncSubagentStatus] [result : AsyncSubagentResult] [error : (Option String)])
     (call-with-semaphore
@@ -169,10 +204,23 @@
 
   (define (run-async-subagent-task [task : AsyncSubagentTask] [tools : (Listof Tool)])
     (define (run!)
-      (chat (User #f (make-user
-                      (list "You are the subagent, prompt:\n"
-                            (AsyncSubagentTask-prompt task)))))
+      (define prompt
+        (make-user
+         (list "You are the subagent, prompt:\n"
+               (AsyncSubagentTask-prompt task))))
+      ;; Keep a raw history snapshot in the task so the parent does not have
+      ;; to parse JSON or depend on the child's parameterization.
+      (snapshot-async-subagent-history! task (list prompt))
+      (define chatter (current-interactive-chatter))
+      (current-interactive-chatter
+       (λ ([i : Interactive] [s : Streaming] [o : Options]) : Msg
+         (define response (chatter i s o))
+         (snapshot-async-subagent-history! task (current-history))
+         response))
+      (chat (User #f prompt))
+      (snapshot-async-subagent-history! task (current-history))
       (execute-loop)
+      (snapshot-async-subagent-history! task (current-history))
       (Msg-content (last (current-history))))
     (define outcome
       (with-handlers
@@ -220,11 +268,14 @@
      (λ ()
        (when (AsyncSubagentRegistry-closed? registry)
          (error 'spawn-async-subagent "async subagent manager is closed"))
+       (when (hash-has-key? (AsyncSubagentRegistry-tasks registry) id)
+         (error 'register-async-subagent-task! "duplicate async subagent id: ~a" id))
+       (check-async-subagent-capacity! registry)
        (define cust (make-custodian))
        (define task
          (AsyncSubagentTask
           id name prompt hook cust #f
-          (make-semaphore 1) 'running #f #f (make-semaphore 0) '() 1))
+          (make-semaphore 1) 'running #f #f (make-semaphore 0) '() 1 '()))
        (register-async-subagent-task!-locked registry task)
        (with-handlers
         ([exn?
@@ -273,6 +324,22 @@
   (define (unknown-task [id : String]) : String
     (format "Error: unknown async subagent id: ~a" id))
 
+  (: inspect-subagent
+   (case->
+    (-> String 'status (U AsyncSubagentStatus #f))
+    (-> String 'history (U History #f))
+    (-> String 'progress (U (Listof AsyncSubagentProgressEntry) #f))))
+  (define (inspect-subagent id what)
+    (define task (find-async-subagent id))
+    (and task
+         (call-with-semaphore
+          (AsyncSubagentTask-lock task)
+          (λ ()
+            (case what
+              [(status) (AsyncSubagentTask-status task)]
+              [(history) (append (AsyncSubagentTask-history task) '())]
+              [(progress) (reverse (AsyncSubagentTask-progress task))])))))
+
   (define (async-subagent-progress-json [message : String]) : String
     (define task (current-async-subagent-task))
     (unless task
@@ -288,11 +355,15 @@
       [(find-async-subagent id #:registry registry)
        (format "Error: async subagent id already exists: ~a" id)]
       [else
-       (async-subagent-task->json
-        (spawn-async-subagent
-         id prompt #:name name
-         #:tools (append (AsyncSubagentRegistry-original-tools registry)
-                         (list progress-tool))))]))
+       (with-handlers
+        ([exn:fail:async-subagent-limit?
+          (λ ([e : exn:fail:async-subagent-limit])
+            (format "Error: ~a" (exn-message e)))])
+         (async-subagent-task->json
+          (spawn-async-subagent
+           id prompt #:name name
+           #:tools (append (AsyncSubagentRegistry-original-tools registry)
+                           (list progress-tool)))))]))
 
   (define (find-async-subagent-tasks [task-ids : (Listof String)] [registry : AsyncSubagentRegistry])
     : (U String (Listof AsyncSubagentTask))
@@ -358,10 +429,12 @@
   (define #:forall (a)
     (call-with-subagent-manager [thunk : (-> a)]
                                 #:hook [hook : AsyncSubagentHook
-                                          (λ ([next : (-> MessageContent)]) (next))])
+                                          (λ ([next : (-> MessageContent)]) (next))]
+                                #:max-running [max-running : (Option Natural) #f])
     : a
     (define registry
-      (AsyncSubagentRegistry (make-hash) (make-semaphore 1) #f hook (current-tools)))
+      (AsyncSubagentRegistry (make-hash) (make-semaphore 1) #f hook
+                             (current-tools) max-running))
     (dynamic-wind
       (λ () : Void (void))
       (λ () : a
@@ -379,6 +452,7 @@
              AsyncSubagentTask-result
              AsyncSubagentTask-id
              AsyncSubagentTask-progress
+             AsyncSubagentTask-history
              AsyncSubagentProgressEntry-time
              AsyncSubagentRegistry-lock
              AsyncSubagentRegistry-tasks
@@ -397,7 +471,9 @@
          "tools.rkt"
          "private/ordered-json.rkt")
 
-(provide call-with-async-subagents)
+(provide call-with-async-subagents
+         inspect-subagent
+         (struct-out AsyncSubagentProgressEntry))
 
 (define-tool (subagent_progress [message : string #:desc "progress note to record"])
   #:desc "Record a progress note that the parent agent can query. Subagents must call this tool promptly to report progress and significant findings while running."
@@ -423,7 +499,9 @@
   #:desc "Cancel a running async subagent and release its custodian and subprocesses."
   (async-subagent-cancel-tool id))
 
-(define (call-with-async-subagents thunk #:hook [hook (λ (next) (next))])
+(define (call-with-async-subagents thunk
+                                   #:hook [hook (λ (next) (next))]
+                                   #:max-running [max-running #f])
   ;; Capture original tools before adding management tools to this scope.
   (call-with-subagent-manager
    (λ ()
@@ -432,7 +510,8 @@
                              (list async_subagent async_subagent_wait
                                    async_subagent_cancel))])
        (thunk)))
-   #:hook hook))
+   #:hook hook
+   #:max-running max-running))
 
 (module+ test
   (require (submod ".." implementation test)
@@ -461,7 +540,7 @@
       (AsyncSubagentTask id "manual" ""
                            (λ (next) (next))
                            (current-custodian) #f (make-semaphore 1)
-                           'running #f #f (make-semaphore 0) '() 1))
+                           'running #f #f (make-semaphore 0) '() 1 '()))
     (register-async-subagent-task!-locked registry task)
     task)
 
@@ -745,7 +824,7 @@
     (define task
       (AsyncSubagentTask "timed" #f #f #f (current-custodian) #f
                            (make-semaphore 1)
-                           'running #f #f (make-semaphore 0) '() 1))
+                           'running #f #f (make-semaphore 0) '() 1 '()))
     (record-async-subagent-progress! task "timed step")
     (define entry (car (AsyncSubagentTask-progress task)))
     (define time (jobj-ref (progress-entry->jobj entry) 'time))
@@ -754,6 +833,47 @@
      (regexp-match?
       #px"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
       time)))
+
+  (test-case "inspect-subagent returns raw values selected by argument"
+    (install-fake-chat!)
+    (call-with-subagent-manager
+     (λ ()
+       (spawn-test-subagent "inspect-task" "hello")
+       (define task (find-async-subagent "inspect-task"))
+       (record-async-subagent-progress! task "working")
+       (await-async-subagents (list task) 'when_all 2)
+       (check-eq? (inspect-subagent "inspect-task" 'status) 'succeeded)
+       (define history (inspect-subagent "inspect-task" 'history))
+       (check-equal? (length history) 2)
+       (check-equal? (Msg-role (car history)) "user")
+       (check-equal? (Msg-role (cadr history)) "assistant")
+       (define progress (inspect-subagent "inspect-task" 'progress))
+       (check-equal? (length progress) 1)
+       (check-equal? (AsyncSubagentProgressEntry-text (car progress)) "working")
+       (check-false (inspect-subagent "missing" 'status)))))
+
+  (test-case "max-running rejects excess tasks and releases finished slots"
+    (install-fake-chat!)
+    (call-with-subagent-manager
+     (λ ()
+       (define registry (current-async-subagent-registry))
+       (define first (register-manual-task! registry "first"))
+       (define blocked
+         (async-subagent-launch "second" "test" "hello" subagent_progress))
+       (check-true (string-contains? blocked "running limit"))
+       (check-false (find-async-subagent "second"))
+       (finish-async-subagent-task! first 'succeeded "first" #f)
+       (define second (spawn-test-subagent "second" "hello"))
+       (await-async-subagents (list second) 'when_all 2)
+       (check-eq? (AsyncSubagentTask-status second) 'succeeded))
+     #:max-running 1)
+    (call-with-async-subagents
+     (λ ()
+       (check-true
+        (string-contains?
+         (async-subagent-launch "zero" "test" "hello" subagent_progress)
+         "running limit")))
+     #:max-running 0))
 
   (test-case "scope exit cancels tasks and clears the registry"
     (define gate (make-semaphore 0))
