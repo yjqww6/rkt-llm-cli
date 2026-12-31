@@ -252,8 +252,7 @@
       [current-output-port output]
       [current-error-port output]
       [current-input-port (open-input-string "")]
-      [current-streaming (λ () (λ (s type) (void)))]
-      [current-autosave-file #f])
+      [current-streaming (λ () (λ (s type) (void)))])
      (define th (thread (λ () (run-async-subagent-task task tools))))
      (set-AsyncSubagentTask-thread! task th)))
 
@@ -520,7 +519,6 @@
   (define (install-fake-chat! [gate #f] [started #f] [seen-history #f])
     (current-history '())
     (current-tools '())
-    (current-autosave-file #f)
     (current-streaming (λ () (λ (s type) (void))))
     (current-interactive-chatter
      (λ (i s o)

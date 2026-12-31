@@ -2,6 +2,7 @@
 (require "main.rkt"
          "chat.rkt"
          "chat-template.rkt"
+         "types.rkt"
          (prefix-in oai: "oai-compat.rkt")
          (prefix-in response: "oai-response.rkt"))
 (provide (all-defined-out))
@@ -61,6 +62,20 @@
     (((inst foldl (-> Msg Msg) (-> Msg Msg))
       compose1 values (current-messages-postprocessors)) m)))
 
+(define-parameter current-malformed-toolcall-retry 3 : Nonnegative-Integer)
+(define (with-retry-on-malformed-toolcall [chatter : Chatter]) : Chatter
+  (λ (h s o)
+    (let loop ([m (chatter h s o)] [retry (current-malformed-toolcall-retry)])
+      (cond
+        [(for/and : Boolean ([tc (in-list (Msg-tool-calls m))])
+           (with-handlers ([exn:fail:read? (λ (e) #f)])
+             (string->ojson (ToolCall-arguments tc))
+             #t))
+         m]
+        [(> retry 0) (loop (chatter h s o) (sub1 retry))]
+        [else
+         (error 'with-retry-on-malformed-toolcall "malformed toolcall arguments")]))))
+
 (define current-chatter-hooks (make-parameter (ann '() (Listof (History Streaming Options Chatter -> Msg)))))
 (define (with-chatter-hooks [chatter : Chatter]) : Chatter
   (λ (h s o)
@@ -72,10 +87,10 @@
 
 (define (make-default-interactive-chatter [chatter : Chatter] [default-opts : (Parameterof Options)]) : InteractiveChatter
   (define new-chatter
-    (with-autosave
-        (make-interactive-chat
-         (with-messages-postprocessor
-             (with-messages-preprocessor
-                 (with-chatter-hooks chatter))))))
+    (make-interactive-chat
+     (with-messages-postprocessor
+         (with-messages-preprocessor
+             (with-chatter-hooks
+                 (with-retry-on-malformed-toolcall chatter))))))
   (λ (i s o)
     (new-chatter i s (merge-Options (default-opts) o))))
