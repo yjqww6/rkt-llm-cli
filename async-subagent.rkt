@@ -19,7 +19,7 @@
            (struct-out AsyncSubagentProgressEntry))
 
   (define-type AsyncSubagentStatus (U 'running 'succeeded 'failed 'cancelled))
-  (define-type WaitMode (U 'when_all 'when_any))
+  (define-type WaitMode (U 'when_all 'when_any 'progress))
   (define-type AsyncSubagentResult (U MessageContent #f))
   (define-type AsyncSubagentHook (-> (-> MessageContent) MessageContent))
 
@@ -39,6 +39,7 @@
      [result : AsyncSubagentResult]
      [error : (Option String)]
      [done : Semaphore]
+     [progress-event : Semaphore]
      [progress : (Listof AsyncSubagentProgressEntry)]
      [progress-next : Integer]
      [history : History]
@@ -96,6 +97,7 @@
          (set-AsyncSubagentTask-progress-next! task (add1 seq))
          entry)))
     (define logger (AsyncSubagentTask-logger task))
+    (semaphore-post (AsyncSubagentTask-progress-event task))
     (log-message logger 'info
                  (format "[async-subagent ~a] ~a"
                          (AsyncSubagentTask-id task) text)
@@ -156,25 +158,41 @@
      (AsyncSubagentTask-lock task)
      (λ () (AsyncSubagentTask-status task))))
 
+  (define (drain-async-subagent-progress! [task : AsyncSubagentTask]) : Void
+    (let loop ()
+      (when (semaphore-try-wait? (AsyncSubagentTask-progress-event task))
+        (loop))))
+
   (define (await-async-subagents [tasks : (Listof AsyncSubagentTask)] [mode : WaitMode] [timeout : (Option Real)])
     (define deadline
       (and timeout
            (+ (current-inexact-milliseconds) (* timeout 1000))))
     (if (null? tasks)
         (void)
-        (if (eq? mode 'when_any)
+        (if (eq? mode 'progress)
             (let ([events
                    (map (λ ([task : AsyncSubagentTask])
-                          (semaphore-peek-evt (AsyncSubagentTask-done task)))
+                          (AsyncSubagentTask-progress-event task))
                         tasks)])
+              ;; Drain all queued progress notifications before returning.
               (if deadline
                   (apply sync/timeout (remaining-wait-seconds deadline) events)
-                  (apply sync/timeout #f events)))
-            (for/and ([task tasks])
-              (let ([event (semaphore-peek-evt (AsyncSubagentTask-done task))])
-                (if deadline
-                    (and (sync/timeout (remaining-wait-seconds deadline) event) #t)
-                    (and (sync/timeout #f event) #t))))))
+                  (apply sync/timeout #f events))
+              (for ([task (in-list tasks)])
+                (drain-async-subagent-progress! task)))
+            (if (eq? mode 'when_any)
+                (let ([events
+                       (map (λ ([task : AsyncSubagentTask])
+                              (semaphore-peek-evt (AsyncSubagentTask-done task)))
+                            tasks)])
+                  (if deadline
+                      (apply sync/timeout (remaining-wait-seconds deadline) events)
+                      (apply sync/timeout #f events)))
+                (for/and ([task tasks])
+                  (let ([event (semaphore-peek-evt (AsyncSubagentTask-done task))])
+                    (if deadline
+                        (and (sync/timeout (remaining-wait-seconds deadline) event) #t)
+                        (and (sync/timeout #f event) #t)))))))
     tasks)
 
   (define (shutdown-async-subagent-custodian! [cust : Custodian]) : Void
@@ -199,11 +217,9 @@
              #f))))
     (define th (AsyncSubagentTask-thread task))
     (when should-stop?
-      ;; Let interrupt handlers save history before shutdown.
       (when (and th (thread-running? th) (not (eq? th (current-thread))))
         (with-handlers ([exn:fail? void])
           (break-thread th))
-        ;; Bound waits for tools that swallow breaks.
         (unless (sync/timeout 0.5 th)
           (with-handlers ([exn:fail? void])
             (break-thread th))))
@@ -217,7 +233,6 @@
      (AsyncSubagentRegistry-lifecycle-lock registry)
      (λ () (cancel-async-subagent-unlocked task))))
 
-  ;; Stop the old run before starting its replacement.
   (define (stop-async-subagent-run-for-prompt! [task : AsyncSubagentTask]) : Boolean
     (define th (AsyncSubagentTask-thread task))
     (define cust (AsyncSubagentTask-cust task))
@@ -225,7 +240,6 @@
         (begin
           (with-handlers ([exn:fail? void])
             (break-thread th))
-          ;; Allow interrupt handlers to save partial history.
           (unless (sync/timeout 0.1 th)
             (shutdown-async-subagent-custodian! cust)
             (sync/timeout 1 th))
@@ -238,7 +252,6 @@
       (call-with-semaphore
        (AsyncSubagentTask-lock task)
        (λ () (append (AsyncSubagentTask-history task) '()))))
-    ;; Serialize capacity check and restart.
     (call-with-semaphore
      (AsyncSubagentRegistry-lock registry)
      (λ ()
@@ -323,7 +336,6 @@
       (current-history (append (current-history) (list prompt)))
       (chat (Continue))
       (execute-loop)
-      ;; Save the final response for restart.
       (snapshot-async-subagent-history! task (current-history))
       (Msg-content (last (current-history))))
     (define outcome
@@ -335,7 +347,6 @@
                (list 'cancelled #f "interrupted")
                (list 'failed #f (exn-message e))))])
        (define response
-         ;; Install tools before applying the hook.
          (parameterize ([current-tools tools])
            ((AsyncSubagentTask-hook task) run!)))
        (list 'succeeded response #f)))
@@ -344,7 +355,6 @@
        ;; Don't publish the replaced run's result.
        (unless (async-subagent-restart-requested? task)
          (finish-async-subagent-task! task status result error))])
-    ;; Shut down this run's custodian.
     (shutdown-async-subagent-custodian! cust))
 
   (: start-async-subagent-task! (-> AsyncSubagentTask AsyncSubagentRegistry History Void))
@@ -352,7 +362,6 @@
     (define tools (AsyncSubagentRegistry-original-tools registry))
     (define output (open-output-nowhere))
     (define cust (AsyncSubagentTask-cust task))
-    ;; Snapshot parameters for the worker thread.
     (parameterize
      ([current-custodian cust]
       [current-history (append history '())]
@@ -388,7 +397,7 @@
        (define task
          (AsyncSubagentTask
           id name prompt hook cust #f
-          (make-semaphore 1) 'running #f #f (make-semaphore 0) '() 1 '() #f (AsyncSubagentRegistry-logger registry)))
+          (make-semaphore 1) 'running #f #f (make-semaphore 0) (make-semaphore 0) '() 1 '() #f (AsyncSubagentRegistry-logger registry)))
        (hash-set! (AsyncSubagentRegistry-tasks registry)
                   (AsyncSubagentTask-id task) task)
        (with-handlers
@@ -485,7 +494,10 @@
   (define (wait-for-task-ids [task-ids : (Listof String)] [single? : Boolean]
                              [mode : String] [timeout : Real] [registry : AsyncSubagentRegistry]) : String
     (define wait-mode : WaitMode
-      (if (string=? mode "when_any") 'when_any 'when_all))
+      (cond
+        [(string=? mode "when_any") 'when_any]
+        [(string=? mode "progress") 'progress]
+        [else 'when_all]))
     (define found (find-async-subagent-tasks task-ids registry))
     (if (string? found)
         found
@@ -509,8 +521,8 @@
                       (pair? ids)
                       (andmap string? ids))))
        "Error: ids must be a non-empty array of task id strings"]
-      [(not (and (string? mode) (member mode '("when_all" "when_any"))))
-       "Error: mode must be when_all or when_any"]
+      [(not (and (string? mode) (member mode '("when_all" "when_any" "progress"))))
+       "Error: mode must be when_all, when_any, or progress"]
       [(not (and (real? timeout) (>= timeout 0)))
        "Error: timeout must be a non-negative real number"]
       [(string? id)
@@ -542,10 +554,9 @@
               ([exn:fail?
                 (λ ([e : exn:fail]) (format "Error: ~a" (exn-message e)))])
               (prompt-async-subagent task prompt registry)
-              (async-subagent-task->json task))
+              "Done")
              (unknown-task id)))]))
 
-  ;; Cancel tasks and clear the registry on exit.
   (define #:forall (a)
     (call-with-subagent-manager [thunk : (-> a)]
                                 #:hook [hook : AsyncSubagentHook
@@ -574,6 +585,7 @@
              AsyncSubagentTask-result
              AsyncSubagentTask-id
              AsyncSubagentTask-progress
+             AsyncSubagentTask-progress-event
              AsyncSubagentTask-history
              AsyncSubagentProgressEntry-time
              AsyncSubagentRegistry-lock
@@ -612,10 +624,10 @@
               [id : string #:desc "single async subagent task id" #:def #f]
               [ids : array #:desc "multiple async subagent task ids; cannot be combined with id"
                    #:items (jobj-build 'type "string") #:def #f]
-              [mode : string #:desc "wait until all tasks finish (when_all) or any task finishes (when_any)"
-                    #:enum '("when_all" "when_any") #:def "when_all"]
+              [mode : string #:desc "wait until all tasks finish (when_all), any task finishes (when_any), or any task reports progress (progress)"
+                    #:enum '("when_all" "when_any" "progress") #:def "when_all"]
               [timeout : number #:desc "maximum seconds to wait; default 60. timeout 0 polls and never cancels tasks" #:def 60])
-  #:desc "Wait for one task using id, or multiple tasks using ids. with id the result is one task object; with ids it is an object containing mode and a tasks array in input order. when_all waits for every task to reach a terminal state; when_any returns as soon as any task reaches a terminal state. A timeout never cancels tasks. Progress notes are printed to the console while waiting."
+  #:desc "Wait for one task using id, or multiple tasks using ids. with id the result is one task object; with ids it is an object containing mode and a tasks array in input order. when_all waits for every task to reach a terminal state; when_any returns as soon as any task reaches a terminal state; progress returns as soon as any task reports progress. A timeout never cancels tasks. Progress notes are printed to the console while waiting."
   (define output (current-output-port))
   (define logger (async-subagent-current-logger))
   (if logger
@@ -635,13 +647,12 @@
 (define-tool (async_subagent_prompt
               [id : string #:desc "async subagent task id"]
               [prompt : string #:desc "new user prompt for the subagent"])
-  #:desc "Send a prompt to an async subagent. If it is running, interrupt its current operation and restart it with this prompt and the saved history; if it succeeded, start it again. Failed and cancelled tasks cannot be prompted. Returns the task JSON."
+  #:desc "Send a prompt to an async subagent. If it is running, interrupt its current operation and restart it with this prompt and the saved history; if it succeeded, start it again. Failed and cancelled tasks cannot be prompted. Returns Done."
   (async-subagent-prompt-tool id prompt))
 
 (define (call-with-async-subagents thunk
                                    #:hook [hook (λ (next) (next))]
                                    #:max-running [max-running #f])
-  ;; Capture tools before adding management tools.
   (call-with-subagent-manager
    (λ ()
      (parameterize ([current-tools
@@ -690,7 +701,7 @@
       (AsyncSubagentTask id "manual" ""
                            (λ (next) (next))
                            (current-custodian) #f (make-semaphore 1)
-                           'running #f #f (make-semaphore 0) '() 1 '() #f (make-logger 'async-subagent-test)))
+                           'running #f #f (make-semaphore 0) (make-semaphore 0) '() 1 '() #f (make-logger 'async-subagent-test)))
     (hash-set! (AsyncSubagentRegistry-tasks registry)
                (AsyncSubagentTask-id task) task)
     task)
@@ -935,6 +946,49 @@
        (finish-async-subagent-task! first 'succeeded "first" #f)
        (void))))
 
+  (test-case "async_subagent_wait supports progress mode"
+    (call-with-test-subagent-manager
+     (λ ()
+       (define registry (current-async-subagent-registry))
+       (define first (register-manual-task! registry "first"))
+       (define second (register-manual-task! registry "second"))
+       (define result (box #f))
+       (define done (make-semaphore 0))
+       (define waiter
+         (start-multi-wait
+          (list (AsyncSubagentTask-id first) (AsyncSubagentTask-id second))
+          "progress" result done))
+       (check-false (sync/timeout 0.05 done))
+       (record-async-subagent-progress! second "working")
+       (check-not-false (sync/timeout 1 done))
+       (thread-wait waiter)
+       (define waited (string->ojson (unbox result)))
+       (check-equal? (jobj-ref waited 'mode) "progress")
+       (define tasks (jobj-ref waited 'tasks))
+       (check-equal?
+        (map (λ (task) (jobj-ref task 'id)) tasks)
+        (list (AsyncSubagentTask-id first) (AsyncSubagentTask-id second)))
+       (check-equal? (length (jobj-ref (cadr tasks) 'progress)) 1)
+       (check-equal? (jobj-ref (car (jobj-ref (cadr tasks) 'progress)) 'text)
+                     "working")
+       (finish-async-subagent-task! first 'succeeded "first" #f)
+       (finish-async-subagent-task! second 'succeeded "second" #f)
+       (void))))
+
+  (test-case "progress wait drains all queued notifications"
+    (call-with-test-subagent-manager
+     (λ ()
+       (define registry (current-async-subagent-registry))
+       (define task (register-manual-task! registry "backlog"))
+       (for ([message '("one" "two" "three")])
+         (record-async-subagent-progress! task message))
+       ((Tool-callback async_subagent_wait)
+        (ojson->string
+         (jobj-build 'id "backlog" 'mode "progress" 'timeout 1)))
+       (check-false (sync/timeout 0 (AsyncSubagentTask-progress-event task)))
+       (finish-async-subagent-task! task 'succeeded "done" #f)
+       (void))))
+
   (test-case "multi-task wait timeout returns snapshots without cancellation"
     (call-with-test-subagent-manager
      (λ ()
@@ -975,7 +1029,7 @@
                      "Error: ids must be a non-empty array of task id strings")
        (check-equal?
         (wait-error (jobj-build 'ids (list "missing") 'mode "sometimes"))
-        "Error: mode must be when_all or when_any")
+        "Error: mode must be when_all, when_any, or progress")
        (check-equal?
         (wait-error (jobj-build 'ids (list "missing") 'timeout 0))
         "Error: unknown async subagent id: missing"))))
@@ -985,7 +1039,7 @@
     (define task
       (AsyncSubagentTask "timed" #f #f #f (current-custodian) #f
                            (make-semaphore 1)
-                           'running #f #f (make-semaphore 0) '() 1 '() #f (make-logger 'async-subagent-test)))
+                           'running #f #f (make-semaphore 0) (make-semaphore 0) '() 1 '() #f (make-logger 'async-subagent-test)))
     (record-async-subagent-progress! task "timed step")
     (define entry (car (AsyncSubagentTask-progress task)))
     (define time (jobj-ref (progress-entry->jobj entry) 'time))
@@ -1138,7 +1192,7 @@
        (define raw
          ((Tool-callback async_subagent_prompt)
           (ojson->string (jobj-build 'id "restart-stopped-task" 'prompt "next"))))
-       (check-false (string-contains? raw "Error:"))
+       (check-equal? raw "Done")
        (await-async-subagents (list task) 'when_all 2)
        (check-eq? (AsyncSubagentTask-status task) 'succeeded)))
     (define ordered-histories (reverse (unbox histories)))
