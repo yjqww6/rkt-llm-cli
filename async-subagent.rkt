@@ -82,6 +82,13 @@
        (set-AsyncSubagentTask-history! task (append history '()))))
     (void))
 
+  (define (snapshot-async-subagent-history-on-exit! [task : AsyncSubagentTask]) : Void
+    (define h (current-history))
+    ;; Before the first interactive chat commits, current-history is empty;
+    ;; retain the initial prompt snapshot in that case.
+    (when (pair? h)
+      (snapshot-async-subagent-history! task h)))
+
   (define (find-async-subagent [id : String] #:registry [registry : (Option AsyncSubagentRegistry) (current-async-subagent-registry)])
     (and registry
         (call-with-semaphore
@@ -157,6 +164,15 @@
                     (and (sync/timeout #f event) #t))))))
     tasks)
 
+  (define (async-subagent-cancelled? [task : AsyncSubagentTask]) : Boolean
+    (call-with-semaphore
+     (AsyncSubagentTask-lock task)
+     (λ () (eq? (AsyncSubagentTask-status task) 'cancelled))))
+
+  (define (raise-async-subagent-cancel! [task : AsyncSubagentTask]) : Void
+    (when (async-subagent-cancelled? task)
+      (break-thread (current-thread))))
+
   (define (cancel-async-subagent [task : AsyncSubagentTask])
     (define should-stop?
       (call-with-semaphore
@@ -167,18 +183,23 @@
                (set-AsyncSubagentTask-status! task 'cancelled)
                (set-AsyncSubagentTask-result! task #f)
                (set-AsyncSubagentTask-error! task "cancelled")
-               (semaphore-post (AsyncSubagentTask-done task))
                #t)
              #f))))
     (define th (AsyncSubagentTask-thread task))
     (when should-stop?
-      ;; Shut down the custodian (including tool subprocesses) and break the
-      ;; thread, even if its body has not started.
-      (when (and th (thread-running? th))
+      ;; Let the child unwind through call/interrupt and snapshot its history
+      ;; before shutting down its custodian.
+      (when (and th (thread-running? th) (not (eq? th (current-thread))))
         (with-handlers ([exn:fail? void])
-          (break-thread th)))
+          (break-thread th))
+        ;; Give call/interrupt a chance to unwind, but do not let a tool
+        ;; that swallows breaks block cancellation forever.
+        (unless (sync/timeout 0.5 th)
+          (with-handlers ([exn:fail? void])
+            (break-thread th))))
       (with-handlers ([exn:fail? void])
-        (custodian-shutdown-all (AsyncSubagentTask-cust task))))
+        (custodian-shutdown-all (AsyncSubagentTask-cust task)))
+      (semaphore-post (AsyncSubagentTask-done task)))
     task)
 
   (define (close-async-subagent-registry! [registry : AsyncSubagentRegistry])
@@ -214,8 +235,10 @@
       (define chatter (current-interactive-chatter))
       (current-interactive-chatter
        (λ ([i : Interactive] [s : Streaming] [o : Options]) : Msg
+         (raise-async-subagent-cancel! task)
          (define response (chatter i s o))
          (snapshot-async-subagent-history! task (current-history))
+         (raise-async-subagent-cancel! task)
          response))
       (chat (User #f prompt))
       (snapshot-async-subagent-history! task (current-history))
@@ -225,9 +248,13 @@
     (define outcome
       (with-handlers
        ([exn:break?
-         (λ ([e : exn:break]) (list 'cancelled #f "interrupted"))]
+         (λ ([e : exn:break])
+           (snapshot-async-subagent-history-on-exit! task)
+           (list 'cancelled #f "interrupted"))]
         [exn?
-         (λ ([e : exn]) (list 'failed #f (exn-message e)))])
+         (λ ([e : exn])
+           (snapshot-async-subagent-history-on-exit! task)
+           (list 'failed #f (exn-message e)))])
        (define response
          ;; Install tools before the hook so it can customize them.
          (parameterize ([current-tools tools])
@@ -253,7 +280,13 @@
       [current-error-port output]
       [current-input-port (open-input-string "")]
       [current-streaming (λ () (λ (s type) (void)))])
-     (define th (thread (λ () (run-async-subagent-task task tools))))
+     (define th
+       (thread
+        (λ ()
+          (call-with-continuation-prompt
+           (λ () (run-async-subagent-task task tools))
+           break-prompt-tag
+           (λ ([cc : (-> Nothing)]) (cc))))))
      (set-AsyncSubagentTask-thread! task th)))
 
   (define (spawn-async-subagent [id : String] [prompt : String] #:name [name : String "subagent"] #:tools [tools : (Listof Tool)])
@@ -458,6 +491,7 @@
              AsyncSubagentRegistry-original-tools
              current-async-subagent-registry
              spawn-async-subagent
+             cancel-async-subagent
              find-async-subagent
              await-async-subagents
              record-async-subagent-progress!
@@ -889,4 +923,31 @@
      (call-with-semaphore
       (AsyncSubagentRegistry-lock registry)
       (λ () (hash-empty? (AsyncSubagentRegistry-tasks registry))))))
+  (test-case "cancel preserves the interrupted chat history"
+    (define gate (make-semaphore 0))
+    (define started (make-semaphore 0))
+    (define aborted (box #f))
+    (current-tools '())
+    (current-interactive-chatter
+     (make-interactive-chat
+      (λ (i s o)
+        (s "partial" 'content)
+        (semaphore-post started)
+        (call/interrupt
+         (λ () (semaphore-wait gate))
+         (λ ()
+           (set-box! aborted #t)
+           (last-interrupted-msg (make-assistant "partial"))))
+        (make-assistant "partial"))))
+    (call-with-subagent-manager
+     (λ ()
+       (define task (spawn-test-subagent "cancel-task" "hello"))
+       (semaphore-wait started)
+       (cancel-async-subagent task)
+       (check-eq? (AsyncSubagentTask-status task) 'cancelled)
+       (check-true (unbox aborted))
+       (define history (AsyncSubagentTask-history task))
+       (check-equal? (length history) 2)
+       (check-equal? (Msg-content (cadr history)) "partial"))))
+
   )
