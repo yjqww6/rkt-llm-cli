@@ -217,7 +217,8 @@
       (define prompt
         (make-user
          (list "You are the subagent, prompt:\n"
-               (AsyncSubagentTask-prompt task))))
+               (AsyncSubagentTask-prompt task)
+               "\n\nThe subagent must call subagent_progress promptly throughout execution to report progress and significant findings")))
       (define chatter (current-interactive-chatter))
       (current-interactive-chatter
        (λ ([i : Interactive] [s : Streaming] [o : Options]) : Msg
@@ -495,7 +496,7 @@
 (define-tool (async_subagent [id : string #:desc "unique task id"]
                              [name : string #:desc "name of this subagent"]
                              [prompt : string #:desc "initial prompt to the subagent"])
-  #:desc "Start a subagent with an empty history in the background using the supplied task id. Use async_subagent_wait with that id (timeout 0 polls) or async_subagent_cancel to cancel it. Async subagents cannot be nested in this manager scope."
+  #:desc "Start a subagent with an empty history in the background using the supplied task id. The parent agent must specify clear work boundaries, termination conditions (when to stop or finish), expected deliverables, and constraints in the prompt. Use async_subagent_wait with that id (timeout 0 polls) or async_subagent_cancel to cancel it. Async subagents cannot be nested in this manager scope."
   (async-subagent-launch id name prompt subagent_progress))
 
 (define-tool (async_subagent_wait
