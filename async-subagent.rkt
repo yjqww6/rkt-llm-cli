@@ -82,13 +82,6 @@
        (set-AsyncSubagentTask-history! task (append history '()))))
     (void))
 
-  (define (snapshot-async-subagent-history-on-exit! [task : AsyncSubagentTask]) : Void
-    (define h (current-history))
-    ;; Before the first interactive chat commits, current-history is empty;
-    ;; retain the initial prompt snapshot in that case.
-    (when (pair? h)
-      (snapshot-async-subagent-history! task h)))
-
   (define (find-async-subagent [id : String] #:registry [registry : (Option AsyncSubagentRegistry) (current-async-subagent-registry)])
     (and registry
         (call-with-semaphore
@@ -104,8 +97,7 @@
   (struct exn:fail:async-subagent-limit exn:fail ()
     #:transparent)
 
-  ;; The registry lock is held by the caller. Task completion never acquires
-  ;; the registry lock, so this lock ordering cannot deadlock.
+  ;; Lock ordering: registry -> task; completion never takes the registry lock.
   (define (running-async-subagent-count-locked [registry : AsyncSubagentRegistry]) : Natural
     (for/fold ([count : Natural 0])
               ([task (in-list (hash-values (AsyncSubagentRegistry-tasks registry)))])
@@ -141,8 +133,7 @@
     (define remaining (/ (- deadline (current-inexact-milliseconds)) 1000))
     (if (<= remaining 0) 0 remaining))
 
-  ;; `semaphore-peek-evt' is persistent, so completion can wake any number of
-  ;; waiters without consuming the semaphore.
+  ;; semaphore-peek-evt is persistent, so waiters do not consume done.
   (define (await-async-subagents [tasks : (Listof AsyncSubagentTask)] [mode : WaitMode] [timeout : (Option Real)])
     (define deadline
       (and timeout
@@ -187,13 +178,11 @@
              #f))))
     (define th (AsyncSubagentTask-thread task))
     (when should-stop?
-      ;; Let the child unwind through call/interrupt and snapshot its history
-      ;; before shutting down its custodian.
+      ;; Let call/interrupt and the history snapshot finish before shutdown.
       (when (and th (thread-running? th) (not (eq? th (current-thread))))
         (with-handlers ([exn:fail? void])
           (break-thread th))
-        ;; Give call/interrupt a chance to unwind, but do not let a tool
-        ;; that swallows breaks block cancellation forever.
+        ;; Bound the wait if a tool swallows breaks.
         (unless (sync/timeout 0.5 th)
           (with-handlers ([exn:fail? void])
             (break-thread th))))
@@ -229,9 +218,6 @@
         (make-user
          (list "You are the subagent, prompt:\n"
                (AsyncSubagentTask-prompt task))))
-      ;; Keep a raw history snapshot in the task so the parent does not have
-      ;; to parse JSON or depend on the child's parameterization.
-      (snapshot-async-subagent-history! task (list prompt))
       (define chatter (current-interactive-chatter))
       (current-interactive-chatter
        (λ ([i : Interactive] [s : Streaming] [o : Options]) : Msg
@@ -241,20 +227,16 @@
          (raise-async-subagent-cancel! task)
          response))
       (chat (User #f prompt))
-      (snapshot-async-subagent-history! task (current-history))
       (execute-loop)
-      (snapshot-async-subagent-history! task (current-history))
       (Msg-content (last (current-history))))
     (define outcome
       (with-handlers
-       ([exn:break?
-         (λ ([e : exn:break])
-           (snapshot-async-subagent-history-on-exit! task)
-           (list 'cancelled #f "interrupted"))]
-        [exn?
+       ([exn?
          (λ ([e : exn])
-           (snapshot-async-subagent-history-on-exit! task)
-           (list 'failed #f (exn-message e)))])
+           (snapshot-async-subagent-history! task (current-history))
+           (if (exn:break? e)
+               (list 'cancelled #f "interrupted")
+               (list 'failed #f (exn-message e))))])
        (define response
          ;; Install tools before the hook so it can customize them.
          (parameterize ([current-tools tools])
@@ -263,8 +245,7 @@
     (match outcome
       [(list status result error)
        (finish-async-subagent-task! task status result error)])
-    ;; Publish the result before releasing resources; cancellation may already
-    ;; have shut the custodian down.
+    ;; Publish the result before releasing resources.
     (with-handlers ([exn:fail? void])
       (custodian-shutdown-all (AsyncSubagentTask-cust task))))
 
@@ -456,8 +437,7 @@
                 (async-subagent-task->json task))
               (unknown-task id)))))
 
-  ;; Cancel remaining tasks and clear the registry on every exit, including
-  ;; exceptions and continuation escapes.
+  ;; Cancel remaining tasks and clear the registry on every exit.
   (define #:forall (a)
     (call-with-subagent-manager [thunk : (-> a)]
                                 #:hook [hook : AsyncSubagentHook
