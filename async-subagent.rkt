@@ -624,10 +624,10 @@
               [id : string #:desc "single async subagent task id" #:def #f]
               [ids : array #:desc "multiple async subagent task ids; cannot be combined with id"
                    #:items (jobj-build 'type "string") #:def #f]
-              [mode : string #:desc "wait until all tasks finish (when_all), any task finishes (when_any), or any task reports progress (progress)"
-                    #:enum '("when_all" "when_any" "progress") #:def "when_all"]
+              [mode : string #:desc "any task finishes (when_any), or any task reports progress (progress)"
+                    #:enum '(#;"when_all" "when_any" "progress") #:def "when_any"]
               [timeout : number #:desc "maximum seconds to wait; default 60. timeout 0 polls and never cancels tasks" #:def 60])
-  #:desc "Wait for one task using id, or multiple tasks using ids. with id the result is one task object; with ids it is an object containing mode and a tasks array in input order. when_all waits for every task to reach a terminal state; when_any returns as soon as any task reaches a terminal state; progress returns as soon as any task reports progress. A timeout never cancels tasks. Progress notes are printed to the console while waiting."
+  #:desc "Wait for one task using id, or multiple tasks using ids. with id the result is one task object; with ids it is an object containing mode and a tasks array in input order. when_any returns as soon as any task reaches a terminal state; progress returns as soon as any task reports progress. A timeout never cancels tasks. Progress notes are printed to the console while waiting."
   (define output (current-output-port))
   (define logger (async-subagent-current-logger))
   (if logger
