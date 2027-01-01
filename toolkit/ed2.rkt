@@ -222,7 +222,7 @@
                   (for/list ([tc (in-list (Msg-tool-calls (car entry)))])
                     (make-tc-draft tc))))))
 
-  (define @tcs
+  (define (make-tcs-obs)
     (obs-combine
      (λ (h i _)
        (if i (vector->list (entry-tcs (vector-ref h i))) '()))
@@ -425,7 +425,7 @@
   ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
   ;; views
 
-  (define (tool-call-view d @entry)
+  (define (tool-call-view d @entry @tcs)
     ;; `list-view' passes the entry itself as the first argument (identity based
     ;; key, see `tc-draft'), the second one is an obs re-pointing to that entry.
     ;; Drafts are stable objects, so the plain value is all we need.
@@ -485,15 +485,39 @@
       #:stretch '(#t #f)
       (button "Show Markdown" show-content-markdown!))))
 
-  ;; current tool-call-id of a tool message, kept in an obs so that it can be
-  ;; edited with a plain text field
-  (define @tool-call-id
-    (obs-map @idx-entry
-             (λ (e) (if e (obs-peek (get-id-obs! e)) ""))))
-
   (define (update-tool-call-id! str)
     (define e (obs-peek @idx-entry))
     (when e (obs-set! (get-id-obs! e) str)))
+
+  (define (tool-calls-view)
+    ;; A fresh derived obs is important: gui-easy derived obs can become stale
+    ;; after their last observer is removed by a dynamic case-view.
+    (define @tcs (make-tcs-obs))
+    (vpanel
+     (list-view @tcs
+                (λ (d @entry) (tool-call-view d @entry @tcs))
+                #:spacing 4
+                #:style '(vertical auto-vscroll))
+     (hpanel
+      #:stretch '(#t #f)
+      (button "Add tool call" (add-tc!))
+      (text (obs-map @tcs (λ (tcs) (format "~a tool call(s)" (length tcs))))
+            #:color "gray"
+            #:margin '(8 4)))))
+
+  (define (tool-view)
+    ;; Keep this derived obs local to the dynamic tool view. A shared derived
+    ;; obs can be stale after case-view removes its last observer.
+    (define @tool-call-id
+      (obs-map @idx-entry
+               (λ (e) (if e (obs-peek (get-id-obs! e)) ""))))
+    (vpanel
+     (text "content")
+     (content-view)
+     (input @tool-call-id
+            (λ (evt str) (when (eq? evt 'input) (update-tool-call-id! str)))
+            #:label "tool-call-id"
+            #:stretch '(#t #f))))
 
   (render
    (window
@@ -545,27 +569,11 @@
                                             (get-text! (or (Msg-reasoning-content (car e)) "") (cdr e) 'reason)
                                             #f))))]
                 [("tool-call")
-                 (vpanel
-                  (list-view @tcs
-                             tool-call-view
-                             #:spacing 4
-                             #:style '(vertical auto-vscroll))
-                  (hpanel
-                   #:stretch '(#t #f)
-                   (button "Add tool call" (add-tc!))
-                   (text (obs-map @tcs (λ (tcs) (format "~a tool call(s)" (length tcs))))
-                         #:color "gray"
-                         #:margin '(8 4))))]
+                 (tool-calls-view)]
                 [else (content-view)])
                #:selection @tab)]
         [("tool")
-         (vpanel
-          (text "content")
-          (content-view)
-          (input @tool-call-id
-                 (λ (evt str) (when (eq? evt 'input) (update-tool-call-id! str)))
-                 #:label "tool-call-id"
-                 #:stretch '(#t #f)))]
+         (tool-view)]
         [else
          (vpanel
           (text "content")
