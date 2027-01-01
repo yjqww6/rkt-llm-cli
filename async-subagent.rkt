@@ -620,6 +620,19 @@
   #:desc "Start a subagent with an empty history in the background using the supplied task id. The parent agent must specify clear work boundaries, termination conditions (when to stop or finish), expected deliverables, and constraints in the prompt. Use async_subagent_wait with that id (timeout 0 polls), async_subagent_prompt to send another prompt, or async_subagent_cancel to cancel it. Async subagents cannot be nested in this manager scope."
   (async-subagent-launch id name prompt))
 
+(define (async-subagent-tool-for-limit max-running)
+  (if max-running
+      (let* ([desc (Tool-desc async_subagent)]
+             [function-desc (jobj-ref desc 'function)]
+             [description
+              (string-append
+               (jobj-ref function-desc 'description)
+               (format " Max concurrent subagents: ~a." max-running))])
+        (struct-copy Tool async_subagent
+          [desc (jobj-set desc 'function
+                          (jobj-set function-desc 'description description))]))
+      async_subagent))
+
 (define-tool (async_subagent_wait
               [id : string #:desc "single async subagent task id" #:def #f]
               [ids : array #:desc "multiple async subagent task ids; cannot be combined with id"
@@ -657,8 +670,9 @@
    (λ ()
      (parameterize ([current-tools
                      (append (current-tools)
-                             (list async_subagent async_subagent_wait
-                                   async_subagent_cancel async_subagent_prompt))])
+                             (list (async-subagent-tool-for-limit max-running)
+                                   async_subagent_wait async_subagent_cancel
+                                   async_subagent_prompt))])
        (thunk)))
    #:hook hook
    #:max-running max-running
@@ -785,6 +799,22 @@
         ((Tool-callback async_subagent)
          "{\"id\":\"test-task\",\"name\":\"test\",\"prompt\":\"hello\"}")
         "Error: async subagent id already exists: test-task"))))
+
+  (test-case "call-with-async-subagents describes the max-running limit"
+    (current-tools '())
+    (call-with-async-subagents
+     (λ ()
+       (define tool (car (current-tools)))
+       (check-equal? (Tool-name tool) "async_subagent")
+       (define description
+         (jobj-ref (jobj-ref (Tool-desc tool) 'function) 'description))
+       (check-true (string-contains? description "Max concurrent subagents"))
+       (check-true (string-contains? description ": 1.")))
+     #:max-running 1)
+    (current-tools '())
+    (call-with-async-subagents
+     (λ ()
+       (check-eq? (car (current-tools)) async_subagent))))
 
   (test-case "hook customizes the complete worker behavior"
     (install-fake-chat!)
