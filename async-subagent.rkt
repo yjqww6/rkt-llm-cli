@@ -99,7 +99,7 @@
     (define logger (AsyncSubagentTask-logger task))
     (semaphore-post (AsyncSubagentTask-progress-event task))
     (log-message logger 'info
-                 (format "[async-subagent ~a] ~a"
+                 (format "[~a] ~a"
                          (AsyncSubagentTask-id task) text)
                  (current-continuation-marks))
     entry)
