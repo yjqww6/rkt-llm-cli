@@ -46,10 +46,23 @@
        "Done"]
       [_ "multiple occurences of old text"])))
 
+(define (bytes-starts-with? input prefix)
+  (and (>= (bytes-length input) (bytes-length prefix))
+       (for/and ([input-byte (in-bytes input)]
+                 [prefix-byte (in-bytes prefix)])
+         (= input-byte prefix-byte))))
+
+(define (supported-image? input)
+  (or (bytes-starts-with? input #"\x89PNG\r\n\x1a\n")
+      (bytes-starts-with? input #"\xff\xd8\xff")
+      (bytes-starts-with? input #"BM")))
+
 (define-tool (read_image [path : string #:desc "Path to the image file"])
   #:desc "Read the content of an image. Only supports PNG, JPEG, and BMP formats."
   (with-handlers ([exn:fail? (λ (e) (exn->string e))])
     (define input (file->bytes path))
+    (unless (supported-image? input)
+      (error 'read_image "unsupported image format; expected PNG, JPEG, or BMP"))
     (list (Image input))))
 
 (define (file-tools [with-read-image? #t])
